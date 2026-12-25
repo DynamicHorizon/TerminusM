@@ -72,8 +72,8 @@ export const SPATIAL_PRESETS = {
   },
   spatial: {
     id: "spatial",
-    name: "Dolby Atmos Spatial 3D",
-    shortLabel: "ATMOS 3D",
+    name: "Spatial 3D Cinema",
+    shortLabel: "SPATIAL 3D",
     desc: "3D out-of-head binaural soundstage with anchored sub-bass, vocal depth, and crisp air.",
     width: 1.42,
     sideAirDb: 2.5,
@@ -84,13 +84,13 @@ export const SPATIAL_PRESETS = {
     irMs: 280,
     irDecay: 3.1,
     crossfeed: 0.14,
-    eqPreset: "atmos",
+    eqPreset: "spatial_3d",
   },
   dts: {
     id: "dts",
-    name: "DTS:X Wide & TruBass",
-    shortLabel: "DTS:X ULTRA",
-    desc: "Ultra-wide M/S soundstage, TruBass sub-harmonic punch, and high-definition sparkle.",
+    name: "Ultra-Wide & Sub Punch",
+    shortLabel: "WIDE PUNCH",
+    desc: "Ultra-wide M/S soundstage, harmonic sub-bass punch, and high-definition sparkle.",
     width: 1.62,
     sideAirDb: 3.0,
     subPunch: 0.38,
@@ -100,7 +100,7 @@ export const SPATIAL_PRESETS = {
     irMs: 185,
     irDecay: 3.5,
     crossfeed: 0.0,
-    eqPreset: "dts_punch",
+    eqPreset: "wide_punch",
   },
   hall: {
     id: "hall",
@@ -154,8 +154,8 @@ export const SPATIAL_PRESETS = {
 
 export const EQ_PRESETS = {
   flat: { name: "Flat", gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
-  atmos: { name: "Atmos 3D", gains: [2.0, 1.5, 0.5, -1.0, 0.0, 0.5, 1.0, 2.0, 2.5, 2.0] },
-  dts_punch: { name: "DTS:X Punch", gains: [3.5, 2.5, 0.5, -1.5, -0.5, 0.5, 1.5, 2.5, 3.0, 2.5] },
+  spatial_3d: { name: "Spatial 3D", gains: [2.0, 1.5, 0.5, -1.0, 0.0, 0.5, 1.0, 2.0, 2.5, 2.0] },
+  wide_punch: { name: "Wide Punch", gains: [3.5, 2.5, 0.5, -1.5, -0.5, 0.5, 1.5, 2.5, 3.0, 2.5] },
   concert_hall: { name: "Concert Hall", gains: [1.5, 1.0, 0.5, 0.0, 0.5, 1.0, 1.0, 1.0, 1.5, 2.0] },
   studio_ref: { name: "Studio Reference", gains: [0.5, 0.5, 0.0, -0.5, 0.0, 0.5, 0.5, 0.5, 1.0, 0.5] },
   tube_warm: { name: "Analog Tube", gains: [2.5, 2.0, 1.5, 1.0, 0.5, 0.0, -0.5, -0.5, 0.5, 0.5] },
@@ -294,7 +294,12 @@ function loadConfig() {
       autoIntensity: intensity,
       outputMode,
       crossfadeSec,
-      eqPreset: parsed.eqPreset || def.eqPreset,
+      eqPreset:
+        parsed.eqPreset === "atmos"
+          ? "spatial_3d"
+          : parsed.eqPreset === "dts_punch"
+            ? "wide_punch"
+            : parsed.eqPreset || def.eqPreset,
       eqGains:
         Array.isArray(parsed.eqGains) && parsed.eqGains.length === EQ_FREQUENCIES.length
           ? parsed.eqGains.map((v) => clamp(v, -12, 12, 0))
@@ -864,7 +869,7 @@ export class TerminusAudioDSP {
     sideNeg.connect(msMerge, 0, 1);
     msMerge.connect(stageSum);
 
-    // 4. Parallel Sub-Bass Harmonic Exciter (Missing-Fundamental / TruBass)
+    // 4. Parallel Sub-Bass Harmonic Exciter (Missing-Fundamental)
     const subLpf = ctx.createBiquadFilter();
     subLpf.type = "lowpass";
     subLpf.frequency.value = 95;

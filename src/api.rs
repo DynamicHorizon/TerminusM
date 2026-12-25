@@ -132,6 +132,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/app/download-update", post(download_app_update))
         .route("/api/app/apply-update", post(apply_app_update))
         .route("/api/app/dismiss-whats-new", post(dismiss_whats_new))
+        .route("/api/data/clear-cache", post(clear_audio_cache_handler))
+        .route("/api/data/clear-all", post(clear_all_local_data_handler))
         .route("/api/auth/status", get(auth_status))
         .route("/api/auth/cookie", post(connect_cookie))
         .route("/api/auth/oauth", post(connect_oauth))
@@ -1659,6 +1661,7 @@ async fn clear_playback_session(State(state): State<AppState>) -> Json<serde_jso
 const DEFAULT_THEME_ID: &str = "obsidian-amber";
 const RESERVED_THEME_IDS: &[&str] = &[
     "obsidian-amber",
+    "emerald-night",
     "spotify-emerald",
     "midnight-cobalt",
     "sakura-velvet",
@@ -2017,6 +2020,38 @@ async fn dismiss_whats_new(State(state): State<AppState>) -> Json<serde_json::Va
     let _ = state.db.set_pref("whats_new_version", None);
     let _ = state.db.set_pref("whats_new_notes", None);
     Json(json!({ "ok": true }))
+}
+
+async fn clear_audio_cache_handler(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let (files_removed, bytes_freed) = tokio::task::spawn_blocking(move || {
+        state.stream_resolver.clear_audio_cache()
+    })
+    .await
+    .unwrap_or((0, 0));
+    Json(json!({
+        "ok": true,
+        "filesRemoved": files_removed,
+        "bytesFreed": bytes_freed
+    }))
+}
+
+async fn clear_all_local_data_handler(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    state.audio_engine.stop();
+    *state.home_cache.write().await = None;
+    *state.playback_session.write().await = None;
+    let resolver = state.stream_resolver.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = resolver.clear_audio_cache();
+        let _ = resolver.clear_offline_files();
+    })
+    .await;
+    state
+        .db
+        .clear_all_local_data()
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn serve_static(uri: axum::http::Uri) -> impl IntoResponse {

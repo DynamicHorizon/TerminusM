@@ -3,6 +3,8 @@ name = "terminus-m"
 version = "1.0.0"
 edition = "2021"
 build = "build.rs"
+license = "Apache-2.0"
+repository = "https://github.com/DynamicHorizon/TerminusM"
 description = "TerminusM — Pure Rust desktop music player with YouTube Music search and account sync"
 
 [dependencies]

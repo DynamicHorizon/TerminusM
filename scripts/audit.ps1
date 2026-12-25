@@ -31,8 +31,19 @@ try {
     Pass "Gate 1/6: JS syntax clean ($($jsFiles.Count) files)"
 
     # 2. UI Design & Hygiene Gate
-    $impeccable = "C:\Users\le185\.gemini\config\skills\impeccable\scripts\impeccable.cmd"
-    if (Test-Path $impeccable) {
+    $impeccable = $null
+    if ($env:IMPECCABLE_CMD -and (Test-Path $env:IMPECCABLE_CMD)) {
+        $impeccable = $env:IMPECCABLE_CMD
+    } else {
+        $cmdOnPath = Get-Command "impeccable.cmd" -ErrorAction SilentlyContinue
+        if ($cmdOnPath) {
+            $impeccable = $cmdOnPath.Source
+        } elseif ($env:USERPROFILE) {
+            $candidate = Join-Path $env:USERPROFILE ".gemini\config\skills\impeccable\scripts\impeccable.cmd"
+            if (Test-Path $candidate) { $impeccable = $candidate }
+        }
+    }
+    if ($impeccable) {
         $rawImp = & $impeccable detect --json ui/index.html ui/styles.css
         $primaryCount = ($rawImp | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.summary?.primaryCount ?? d.primary?.length ?? 0);")
         if ([int]$primaryCount -ne 0) {
@@ -58,6 +69,8 @@ try {
         "sound-auto-headroom-val",
         "download-update-btn",
         "apply-update-btn",
+        "clear-audio-cache-btn",
+        "clear-all-data-btn",
         "reorderQueue",
         "queue-drag-handle"
     )
@@ -75,7 +88,9 @@ try {
         "/api/audio/auto-profile",
         "/api/app/update-status",
         "/api/app/download-update",
-        "/api/app/apply-update"
+        "/api/app/apply-update",
+        "/api/data/clear-cache",
+        "/api/data/clear-all"
     )
     foreach ($rt in $requiredRoutes) {
         if (-not $apiRs.Contains($rt)) { Fail "Missing API route '$rt' in src/api.rs" }

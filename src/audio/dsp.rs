@@ -1530,7 +1530,7 @@ impl RustAudioDsp {
             let mut stage_l = mid + side_shaped;
             let mut stage_r = mid - side_shaped;
 
-            // 6. Parallel TruBass Sub-Harmonic Exciter (asymmetric even+odd saturation)
+            // 6. Parallel Sub-Harmonic Exciter (asymmetric even+odd saturation)
             if sub_punch > 0.001 {
                 let (sl, sr) = self.sub_exc_lpf.process(l, r);
                 let sat = |x: f64| ((1.5 * x + 0.14 * x * x).tanh() / self.sub_shaper_norm) * 0.9;

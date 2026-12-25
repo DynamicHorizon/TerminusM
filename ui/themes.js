@@ -70,8 +70,8 @@ export const BUILTIN_THEMES = [
     customCss: "",
   },
   {
-    id: "spotify-emerald",
-    name: "Spotify Emerald",
+    id: "emerald-night",
+    name: "Emerald Night",
     author: "TerminusM",
     description: "Rich carbon dark canvas energized by crisp emerald playback controls.",
     schemaVersion: 1,
@@ -340,7 +340,8 @@ export class ThemeManager {
   }
 
   findTheme(id) {
-    const target = String(id || DEFAULT_THEME_ID).toLowerCase();
+    let target = String(id || DEFAULT_THEME_ID).toLowerCase();
+    if (target === "spotify-emerald") target = "emerald-night";
     return this.getAllThemes().find((t) => t.id === target) || BUILTIN_THEMES[0];
   }
 
@@ -361,7 +362,8 @@ export class ThemeManager {
       }
       const parsed = JSON.parse(raw);
       if (parsed?.tokens?.bgGround && parsed?.tokens?.accent) {
-        this.activeThemeId = parsed.id || DEFAULT_THEME_ID;
+        this.activeThemeId =
+          parsed.id === "spotify-emerald" ? "emerald-night" : parsed.id || DEFAULT_THEME_ID;
         this.applyTheme(parsed, { persistCache: false, notify: false });
         return;
       }

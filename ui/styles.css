@@ -597,6 +597,7 @@ button:disabled {
   outline: none;
   border-color: var(--accent);
   background: var(--bg-surface-hover);
+  box-shadow: 0 0 0 2px var(--accent-tint), 0 0 0 1px var(--accent);
 }
 
 .search-kbd {
@@ -973,7 +974,7 @@ html.is-desktop .window-controls {
   color: var(--ink-muted);
 }
 
-/* Spotify-Inspired Explore Home */
+/* Editorial Explore Home */
 .explore-header {
   display: flex;
   align-items: center;
@@ -4334,6 +4335,7 @@ html.is-desktop .desktop-only-inline {
 .settings-textarea:focus {
   outline: none;
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-tint), 0 0 0 1px var(--accent);
 }
 
 .theme-editor-foot {

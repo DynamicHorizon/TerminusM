@@ -1,0 +1,30 @@
+name: Feature Request
+description: Suggest a new feature or improvement for TerminusM
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or goal
+      description: What are you trying to do or improve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe how you imagine this working in TerminusM.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Audio Engine / DSP
+        - Playback / Queue / Crossfade
+        - UI / Themes / Visualizers
+        - Sync / Offline
+        - Auto-Updater / Packaging
+        - Android / Cross-platform

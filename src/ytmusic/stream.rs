@@ -718,6 +718,40 @@ impl StreamResolver {
         let _ = std::fs::remove_file(meta_path);
     }
 
+    pub fn clear_audio_cache(&self) -> (usize, u64) {
+        if let Ok(mut guard) = self.fast_start_cache.lock() {
+            guard.clear();
+        }
+        let mut files_removed = 0usize;
+        let mut bytes_freed = 0u64;
+        if let Ok(entries) = std::fs::read_dir(&self.cache_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() {
+                    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    if std::fs::remove_file(&path).is_ok() {
+                        files_removed += 1;
+                        bytes_freed += size;
+                    }
+                }
+            }
+        }
+        (files_removed, bytes_freed)
+    }
+
+    pub fn clear_offline_files(&self) -> usize {
+        let mut files_removed = 0usize;
+        if let Ok(entries) = std::fs::read_dir(&self.offline_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() && std::fs::remove_file(&path).is_ok() {
+                    files_removed += 1;
+                }
+            }
+        }
+        files_removed
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn download_to_dir(
         &self,
@@ -1151,6 +1185,20 @@ mod tests {
         assert_eq!(format_global_plays(335_708_465), "335.7M plays");
         assert_eq!(format_global_plays(85_400), "85.4K plays");
         assert_eq!(format_global_plays(950), "950 plays");
+    }
+
+    #[test]
+    fn clear_audio_cache_removes_files_and_reports_bytes() {
+        let dir = std::env::temp_dir().join(format!("terminusm_clear_cache_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let resolver = super::StreamResolver::new(reqwest::Client::new(), &dir);
+        std::fs::write(resolver.cache_dir.join("a.webm"), vec![1u8; 2048]).unwrap();
+        std::fs::write(resolver.cache_dir.join("a.meta.json"), b"{}").unwrap();
+        let (removed, bytes) = resolver.clear_audio_cache();
+        assert_eq!(removed, 2);
+        assert!(bytes >= 2050);
+        assert!(!resolver.cache_dir.join("a.webm").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

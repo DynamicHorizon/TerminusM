@@ -154,6 +154,27 @@ impl Database {
         }
     }
 
+    pub fn clear_all_local_data(&self) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute_batch(
+            "BEGIN;
+             DELETE FROM liked_songs;
+             DELETE FROM saved_albums;
+             DELETE FROM playlists;
+             DELETE FROM play_history;
+             DELETE FROM offline_tracks;
+             DELETE FROM play_counts;
+             DELETE FROM settings;
+             COMMIT;
+             VACUUM;
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        )
+        .map_err(|e| {
+            let _ = conn.execute_batch("ROLLBACK;");
+            format!("Failed to clear local database: {e}")
+        })
+    }
+
     fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>, String> {
         conn.query_row(
             "SELECT value FROM settings WHERE key = ?1",
@@ -948,6 +969,17 @@ mod tests {
             is_offline: false,
             global_plays: None,
         }
+    }
+
+    #[test]
+    fn clear_all_local_data_wipes_tables_cleanly() {
+        let db = Database::open_in_memory().unwrap();
+        db.set_track_liked(&sample_track("v1", "Track 1"), true).unwrap();
+        db.set_pref("update_channel", Some("beta")).unwrap();
+        assert_eq!(db.liked_video_ids().unwrap().len(), 1);
+        db.clear_all_local_data().unwrap();
+        assert!(db.liked_video_ids().unwrap().is_empty());
+        assert!(db.get_pref("update_channel").unwrap().is_none());
     }
 
     #[test]

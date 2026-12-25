@@ -938,7 +938,7 @@ function updateAuthUI() {
     }
     if (els.headerAvatarSlot) {
       if (authStatus.accountAvatar) {
-        els.headerAvatarSlot.innerHTML = `<img class="account-avatar-mini" src="${imgProxy(authStatus.accountAvatar)}" alt="" />`;
+        els.headerAvatarSlot.innerHTML = `<img class="account-avatar-mini" src="${imgProxy(authStatus.accountAvatar)}" alt="${esc(fullName)}" />`;
       } else {
         const initial = esc((compactLabel || "U").charAt(0).toUpperCase());
         els.headerAvatarSlot.innerHTML = `<span class="account-avatar-fallback">${initial}</span>`;
@@ -957,7 +957,7 @@ function updateAuthUI() {
       ? "Session expired — reconnect via Browser or Full YTM Window to resume sync"
       : `${modeLabel} · ${likedSongs.length} liked · ${savedAlbums.length} albums · ${syncText}`;
     if (authStatus.accountAvatar) {
-      els.dialogAvatarSlot.innerHTML = `<img class="dialog-avatar" src="${imgProxy(authStatus.accountAvatar)}" alt="" />`;
+      els.dialogAvatarSlot.innerHTML = `<img class="dialog-avatar" src="${imgProxy(authStatus.accountAvatar)}" alt="${esc(fullName)}" />`;
     } else {
       els.dialogAvatarSlot.innerHTML = "";
     }
@@ -2992,7 +2992,7 @@ function renderSoundView() {
                 </div>
                 <div class="dsp-slider-row">
                   <div class="dsp-slider-head">
-                    <span>Sub-Bass Punch (TruBass)</span>
+                    <span>Sub-Bass Punch (Harmonic)</span>
                     <span class="dsp-mono-val" id="dsp-sub-val">${Math.round(activeSub * 100)}%</span>
                   </div>
                   <input type="range" class="dsp-range" id="dsp-sub-slider" min="0" max="1" step="0.02" value="${activeSub}" aria-label="Sub-Bass Punch" />
@@ -3888,6 +3888,13 @@ async function renderUpdatesTab() {
             <button type="button" class="btn btn-secondary btn-sm desktop-only-inline" id="about-open-data-btn">Open Data Folder</button>
             <button type="button" class="btn btn-secondary btn-sm desktop-only-inline" id="about-open-themes-btn">Open Themes Folder</button>
           </div>
+          <div class="update-advanced-box" style="margin-top:14px;padding-top:12px">
+            <div style="font-size:0.78rem;font-weight:700;color:var(--ink-secondary);margin-bottom:8px">Local Data &amp; Privacy</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-secondary btn-sm" id="clear-audio-cache-btn">Clear Audio Cache</button>
+              <button type="button" class="btn btn-danger btn-sm" id="clear-all-data-btn">Reset All Local Data</button>
+            </div>
+          </div>
           <p class="sound-helper-note" style="margin-top:12px">100% local architecture — updates are verified via SHA-256 and applied atomically without touching your library, themes, or offline audio.</p>
         </section>
       </div>
@@ -4005,6 +4012,58 @@ async function renderUpdatesTab() {
   document.getElementById("about-open-themes-btn")?.addEventListener("click", () => {
     window.ipc?.postMessage?.("system:open-themes-dir");
   });
+
+  document.getElementById("clear-audio-cache-btn")?.addEventListener("click", async () => {
+    try {
+      const res = await apiFetch("/api/data/clear-cache", { method: "POST" });
+      state.prefetchedIds.clear();
+      toast(`Cleared audio cache (${res.filesRemoved || 0} files, ${formatBytesMb(res.bytesFreed || 0)} freed).`);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  const resetAllBtn = document.getElementById("clear-all-data-btn");
+  if (resetAllBtn) {
+    let confirmResetTimer = null;
+    resetAllBtn.addEventListener("click", async () => {
+      if (resetAllBtn.dataset.armed !== "1") {
+        resetAllBtn.dataset.armed = "1";
+        resetAllBtn.textContent = "Click Again to Confirm Reset";
+        clearTimeout(confirmResetTimer);
+        confirmResetTimer = setTimeout(() => {
+          resetAllBtn.dataset.armed = "0";
+          resetAllBtn.textContent = "Reset All Local Data";
+        }, 5000);
+        return;
+      }
+      clearTimeout(confirmResetTimer);
+      resetAllBtn.disabled = true;
+      try {
+        await apiFetch("/api/data/clear-all", { method: "POST" });
+        Object.keys(localStorage)
+          .filter((k) => k.startsWith("terminusm_"))
+          .forEach((k) => localStorage.removeItem(k));
+        state.queue = [];
+        state.queueIndex = -1;
+        state.homeShelves = null;
+        state.appInfo = null;
+        state.updateCheckState = null;
+        state.updateInstallState = null;
+        updateNowPlayingUI(null);
+        updateQueueBadge();
+        await themeManager.resetToDefault();
+        await refreshLibrary();
+        toast("All local data, cache, and offline files have been cleared.");
+        renderUpdatesTab();
+      } catch (err) {
+        resetAllBtn.disabled = false;
+        resetAllBtn.dataset.armed = "0";
+        resetAllBtn.textContent = "Reset All Local Data";
+        toast(err.message, true);
+      }
+    });
+  }
 
   animateViewEnter(els.viewRoot);
 }
@@ -4965,7 +5024,7 @@ async function renderSearch(forceFetch = false) {
       topHtml = `
         <div class="top-result-card">
           <div class="top-result-main">
-            ${tr.track.thumbnail ? `<img class="top-result-art" src="${imgProxy(tr.track.thumbnail)}" alt="" />` : ""}
+            ${tr.track.thumbnail ? `<img class="top-result-art" src="${imgProxy(tr.track.thumbnail)}" alt="${esc(tr.track.title)}" />` : ""}
             <div>
               <h2 class="top-result-title">${esc(tr.track.title)}</h2>
               <p class="top-result-sub">Top Result · Song · ${esc((tr.track.artists || []).map((a) => a.name).join(", "))}${tr.track.globalPlays ? ` · ${esc(tr.track.globalPlays)}` : ""}</p>
@@ -4977,7 +5036,7 @@ async function renderSearch(forceFetch = false) {
       topHtml = `
         <div class="top-result-card">
           <div class="top-result-main">
-            ${tr.artist.thumbnail ? `<img class="top-result-art" style="border-radius:50%" src="${imgProxy(tr.artist.thumbnail)}" alt="" />` : ""}
+            ${tr.artist.thumbnail ? `<img class="top-result-art" style="border-radius:50%" src="${imgProxy(tr.artist.thumbnail)}" alt="${esc(tr.artist.name)}" />` : ""}
             <div>
               <h2 class="top-result-title">${esc(tr.artist.name)}</h2>
               <p class="top-result-sub">Top Result · Artist · ${esc(tr.artist.subscribers || "")}</p>
@@ -4989,7 +5048,7 @@ async function renderSearch(forceFetch = false) {
       topHtml = `
         <div class="top-result-card">
           <div class="top-result-main">
-            ${tr.album.thumbnail ? `<img class="top-result-art" src="${imgProxy(tr.album.thumbnail)}" alt="" />` : ""}
+            ${tr.album.thumbnail ? `<img class="top-result-art" src="${imgProxy(tr.album.thumbnail)}" alt="${esc(tr.album.title)}" />` : ""}
             <div>
               <h2 class="top-result-title">${esc(tr.album.title)}</h2>
               <p class="top-result-sub">Top Result · Album · ${esc((tr.album.artists || []).map((a) => a.name).join(", "))}</p>
