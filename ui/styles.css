@@ -414,6 +414,13 @@ button:disabled {
   width: 100%;
 }
 
+.nav-rail-footer {
+  flex: 0 0 auto;
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--rule);
+}
+
 .nav-group-label {
   padding: 0 10px 6px;
   font-size: 0.76rem;
