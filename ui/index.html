@@ -1,0 +1,523 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TerminusM</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Choreographed Anime.js Startup Intro Curtain -->
+  <div class="launch-splash" id="launch-splash" aria-hidden="true">
+    <div class="splash-ring" id="splash-ring"></div>
+    <div class="splash-center">
+      <svg class="splash-emblem" width="76" height="76" viewBox="0 0 64 64" fill="none">
+        <rect x="4" y="4" width="56" height="56" rx="14" fill="#151821" stroke="rgba(240,164,62,0.42)" stroke-width="1.5" />
+        <rect class="splash-bar" x="15" y="21" width="6.8" height="22" rx="3.4" fill="#F4F2EC" />
+        <rect class="splash-bar is-core" x="28.6" y="14" width="6.8" height="36" rx="3.4" fill="#F0A43E" />
+        <rect class="splash-bar" x="42.2" y="24" width="6.8" height="16" rx="3.4" fill="#F4F2EC" />
+      </svg>
+      <div class="splash-wordmark" id="splash-wordmark">
+        <span class="splash-char">T</span><span class="splash-char">e</span><span class="splash-char">r</span><span class="splash-char">m</span><span class="splash-char">i</span><span class="splash-char">n</span><span class="splash-char">u</span><span class="splash-char">s</span><span class="splash-char is-accent">M</span>
+      </div>
+      <div class="splash-sub" id="splash-sub">V1.0 · PURE RUST · HI-RES SPATIAL AUDIO</div>
+    </div>
+  </div>
+
+  <div class="app-shell" id="app-shell">
+    <!-- Mobile scrim for drawer -->
+    <div class="nav-scrim" id="nav-scrim" hidden></div>
+
+    <!-- Left Navigation Rail -->
+    <aside class="nav-rail" id="nav-rail" aria-label="Primary Navigation">
+      <div class="brand-lockup" data-drag-region>
+        <a href="#explore" class="brand-link" data-nav="explore" aria-label="TerminusM Home">
+          <svg class="brand-mark" width="28" height="28" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <rect x="2" y="2" width="28" height="28" rx="7" fill="var(--bg-surface)" stroke="var(--rule-strong)" stroke-width="1.5" />
+            <rect x="7.5" y="10.5" width="3.4" height="11" rx="1.7" fill="var(--ink-primary)" />
+            <rect x="14.3" y="7" width="3.4" height="18" rx="1.7" fill="var(--accent)" />
+            <rect x="21.1" y="12" width="3.4" height="8" rx="1.7" fill="var(--ink-primary)" />
+          </svg>
+          <span class="brand-name">TerminusM</span>
+        </a>
+        <button class="icon-btn mobile-only" id="close-nav-btn" type="button" aria-label="Close navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <nav class="nav-groups">
+        <div class="nav-group">
+          <div class="nav-group-label">Catalog</div>
+          <button class="nav-item is-active" type="button" data-nav="explore">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polygon points="10 14 14 10 15 15 10 14" fill="currentColor" stroke="none"/></svg>
+            <span>Explore</span>
+          </button>
+          <button class="nav-item" type="button" data-nav="search">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <span>Search</span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-label">Library</div>
+          <button class="nav-item" type="button" data-nav="liked">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
+            <span>Liked Songs</span>
+            <span class="nav-count" id="nav-liked-count">0</span>
+          </button>
+          <button class="nav-item" type="button" data-nav="albums">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>
+            <span>Saved Albums</span>
+            <span class="nav-count" id="nav-albums-count">0</span>
+          </button>
+          <button class="nav-item" type="button" data-nav="playlists">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/><circle cx="17.5" cy="16.5" r="2.5"/><path d="M20 16.5V10l-3 1"/></svg>
+            <span>Playlists</span>
+            <span class="nav-count" id="nav-playlists-count">0</span>
+          </button>
+          <button class="nav-item" type="button" data-nav="history">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+            <span>Recently Played</span>
+          </button>
+          <button class="nav-item" type="button" data-nav="offline">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+            <span>Offline</span>
+            <span class="nav-count" id="nav-offline-count">0</span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-label">System</div>
+          <button class="nav-item" type="button" data-nav="settings">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+            <span>Settings</span>
+            <span class="nav-badge" id="nav-settings-badge">v1.0</span>
+          </button>
+        </div>
+      </nav>
+
+      <section class="rail-library" id="rail-library" aria-label="Quick Library">
+        <div class="rail-library-head">Quick Library</div>
+        <div class="rail-library-list" id="rail-library-list"></div>
+      </section>
+    </aside>
+
+    <!-- Main Column -->
+    <div class="main-column">
+      <!-- Top Frameless Titlebar + Command Header -->
+      <header class="command-header" data-drag-region>
+        <div class="header-left">
+          <button class="icon-btn mobile-only" id="open-nav-btn" type="button" aria-label="Open navigation">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+          </button>
+
+          <div class="history-nav" aria-label="Navigation history">
+            <button class="icon-btn nav-history-btn" id="nav-back-btn" type="button" aria-label="Go back" disabled>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+            </button>
+            <button class="icon-btn nav-history-btn" id="nav-forward-btn" type="button" aria-label="Go forward" disabled>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+            </button>
+          </div>
+
+          <form class="search-box" id="search-form" role="search" autocomplete="off">
+            <svg class="search-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input
+              id="search-input"
+              class="search-input"
+              type="search"
+              placeholder="Search songs, albums, artists, or YouTube Music..."
+              aria-label="Search YouTube Music"
+              aria-autocomplete="list"
+              aria-controls="search-suggestions"
+            />
+            <kbd class="search-kbd" aria-hidden="true">Ctrl K</kbd>
+            <div class="suggestions-popover" id="search-suggestions" role="listbox" hidden></div>
+          </form>
+        </div>
+
+        <div class="drag-spacer" data-drag-region></div>
+
+        <div class="header-actions">
+          <button class="icon-btn header-sync-btn" id="header-sync-btn" type="button" title="Sync YouTube Music library now" aria-label="Sync YouTube Music library" hidden>
+            <svg class="sync-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+          </button>
+          <button class="account-pill" id="header-account-btn" type="button" title="Connect Google account">
+            <span class="header-avatar-slot" id="header-avatar-slot">
+              <span class="status-dot" id="header-status-dot"></span>
+            </span>
+            <span class="account-label-text" id="header-account-label">Connect YouTube</span>
+          </button>
+
+          <div class="window-controls" aria-label="Window controls">
+            <button class="win-btn" id="win-min-btn" type="button" aria-label="Minimize window" title="Minimize">
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><line x1="2" y1="6" x2="10" y2="6"/></svg>
+            </button>
+            <button class="win-btn" id="win-max-btn" type="button" aria-label="Maximize window" title="Maximize">
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2" y="2" width="8" height="8" rx="1"/></svg>
+            </button>
+            <button class="win-btn is-close" id="win-close-btn" type="button" aria-label="Minimize to System Tray" title="Minimize to System Tray (keeps playing)">
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 2.5 9.5 9.5M9.5 2.5l-7 7"/></svg>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Workspace + Right Drawer + Immersive Stage -->
+      <div class="workspace-frame">
+        <main class="workspace" id="workspace" tabindex="-1">
+          <div class="ambient-backdrop" id="ambient-backdrop" aria-hidden="true"></div>
+          <!-- Initial server-less fallback skeleton replaced immediately by app.js -->
+          <div class="view-container" id="view-root">
+            <section class="page-head">
+              <div>
+                <h1>Explore</h1>
+                <p class="page-sub">Loading YouTube Music catalog...</p>
+              </div>
+            </section>
+            <div class="skeleton-grid">
+              <div class="skeleton-card"></div>
+              <div class="skeleton-card"></div>
+              <div class="skeleton-card"></div>
+              <div class="skeleton-card"></div>
+            </div>
+          </div>
+        </main>
+
+        <!-- Docked Right Studio Monitor / Queue / Lyrics -->
+        <aside class="side-drawer studio-rail" id="side-drawer" aria-label="Now Playing Studio Panel, Queue and Lyrics">
+          <div class="drawer-header">
+            <div class="segmented-tabs" role="tablist">
+              <button class="seg-tab is-active" type="button" role="tab" aria-selected="true" data-drawer-tab="now">Now Playing</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-drawer-tab="queue">Up Next</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-drawer-tab="lyrics">Lyrics</button>
+            </div>
+            <button class="icon-btn" id="close-drawer-btn" type="button" aria-label="Hide Now Playing panel" title="Hide Now Playing Panel (Q)">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="15" y1="4" x2="15" y2="20"/><polyline points="9 9 12 12 9 15"/></svg>
+            </button>
+          </div>
+          <div class="drawer-body" id="drawer-body"></div>
+        </aside>
+
+        <!-- Expandable Immersive Now Playing Stage -->
+        <section class="stage-overlay" id="stage-overlay" aria-label="Immersive Now Playing Stage" hidden>
+          <div class="stage-ambient" aria-hidden="true"></div>
+          <div class="stage-topbar" data-drag-region>
+            <div class="stage-eyebrow">
+              <span class="dsp-dot"></span>
+              <span id="stage-quality-meta">HI-RES · 32-BIT FLOAT DSP</span>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="close-stage-btn" aria-label="Exit Now Playing stage">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+              <span>Minimize Stage</span>
+            </button>
+          </div>
+
+          <div class="stage-grid">
+            <div class="stage-left">
+              <div class="stage-art-frame" id="stage-art-frame">
+                <div class="stage-art-placeholder" id="stage-art-placeholder" aria-hidden="true">
+                  <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>
+                </div>
+              </div>
+              <div class="stage-track-meta">
+                <h2 class="stage-title" id="stage-title">No track selected</h2>
+                <div class="stage-artist-row">
+                  <div class="stage-artist" id="stage-artist">Pick any song from Explore or Search</div>
+                  <span class="global-plays-pill" id="stage-plays-pill" hidden></span>
+                </div>
+                <div class="stage-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" id="stage-like-btn" disabled>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
+                    <span>Like</span>
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="stage-download-btn" disabled>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+                    <span>Save Offline</span>
+                  </button>
+                </div>
+                <div class="stage-dsp-row" id="stage-dsp-pills" role="group" aria-label="Spatial soundstage quick presets"></div>
+              </div>
+            </div>
+
+            <div class="stage-right">
+              <div class="stage-visualizer-card">
+                <div class="stage-vis-head">
+                  <span>Acoustic Spectrum</span>
+                  <span class="stage-vis-tag">64 BANDS · REALTIME FFT</span>
+                </div>
+                <div class="stage-spectrum" id="stage-spectrum" aria-hidden="true"></div>
+              </div>
+
+              <div class="stage-notes-card">
+                <div class="stage-notes-head">
+                  <div class="segmented-tabs" role="tablist">
+                    <button class="seg-tab is-active" type="button" data-stage-tab="lyrics">Lyrics</button>
+                    <button class="seg-tab" type="button" data-stage-tab="queue">Up Next</button>
+                  </div>
+                </div>
+                <div class="stage-notes-body" id="stage-notes-body"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- Bottom Transport Dock with Signature Live Acoustic Spectrum Telemetry -->
+    <footer class="transport-dock" id="transport-dock" aria-label="Audio Player Controls">
+      <div class="telemetry-seam">
+        <div class="spectrum-strip" id="spectrum-strip" aria-hidden="true"></div>
+        <div class="seek-track" id="seek-track" role="slider" tabindex="0" aria-label="Seek position" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="seek-fill" id="seek-fill"></div>
+          <div class="seek-thumb" id="seek-thumb"></div>
+        </div>
+      </div>
+
+      <div class="dock-inner">
+        <!-- Now Playing Info -->
+        <div class="now-playing" id="now-playing">
+          <button type="button" class="np-cover-wrap" id="np-cover-wrap" aria-label="Open immersive Now Playing stage" title="Expand Now Playing Stage">
+            <div class="np-cover-placeholder" id="np-cover-placeholder" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>
+            </div>
+          </button>
+          <div class="np-meta">
+            <div class="marquee-wrap" id="np-title-wrap">
+              <button type="button" class="np-title marquee-inner" id="np-title" disabled>No track selected</button>
+            </div>
+            <div class="np-subrow">
+              <div class="np-artist" id="np-artist">Pick any song or search YouTube Music</div>
+              <span class="global-plays-pill" id="np-plays-pill" hidden></span>
+            </div>
+          </div>
+          <button type="button" class="icon-btn like-btn" id="np-like-btn" aria-label="Like current song" disabled>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
+          </button>
+          <button type="button" class="icon-btn download-btn" id="np-download-btn" aria-label="Download current song for offline" title="Save Offline" disabled>
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+          </button>
+        </div>
+
+        <!-- Transport Controls -->
+        <div class="transport-center">
+          <div class="transport-buttons">
+            <button type="button" class="icon-btn" id="shuffle-btn" aria-label="Shuffle queue" aria-pressed="false" title="Shuffle">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5"/><path d="M4 20 21 3"/><path d="M21 16v5h-5"/><path d="M15 15 21 21"/><path d="M4 4l5 5"/></svg>
+            </button>
+            <button type="button" class="icon-btn" id="prev-btn" aria-label="Previous track" title="Previous">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="19 20 9 12 19 4 19 20" fill="currentColor"/><line x1="5" y1="5" x2="5" y2="19"/></svg>
+            </button>
+            <button type="button" class="play-primary-btn" id="play-pause-btn" aria-label="Play" title="Play / Pause (Space)">
+              <svg class="icon-play" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+              <svg class="icon-pause" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+              <svg class="icon-spinner" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true" hidden><path d="M12 3a9 9 0 1 0 9 9"/></svg>
+            </button>
+            <button type="button" class="icon-btn" id="next-btn" aria-label="Next track" title="Next">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4" fill="currentColor"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+            </button>
+            <button type="button" class="icon-btn" id="repeat-btn" aria-label="Repeat mode: off" title="Repeat">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>
+              <span class="repeat-badge" id="repeat-badge" hidden>1</span>
+            </button>
+          </div>
+          <div class="timecode-readout">
+            <span id="time-elapsed">0:00</span>
+            <span class="time-sep">/</span>
+            <span id="time-total">0:00</span>
+          </div>
+        </div>
+
+        <!-- Volume, Stage & Queue -->
+        <div class="transport-right">
+          <button type="button" class="dsp-pill" id="audio-dsp-pill" aria-label="Open Sound Settings" title="Sound Settings, Spatial 3D &amp; EQ (S)">
+            <span class="dsp-dot"></span>
+            <span id="audio-dsp-label">SPATIAL 3D</span>
+          </button>
+          <button type="button" class="icon-btn" id="stage-toggle-btn" aria-label="Toggle immersive Now Playing stage" aria-expanded="false" title="Immersive Now Playing Stage (F)">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="studio-panel-btn" aria-label="Toggle Now Playing side panel" aria-expanded="false" title="Now Playing Panel (Q)">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="15" y1="4" x2="15" y2="20"/><polygon points="8 9.5 12 12 8 14.5 8 9.5" fill="currentColor" stroke="none"/></svg>
+          </button>
+          <button type="button" class="icon-btn queue-toggle-btn" id="queue-toggle-btn" aria-label="Toggle Up Next queue" aria-expanded="false" title="Up Next Queue">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1" fill="currentColor"/><circle cx="4" cy="12" r="1" fill="currentColor"/><circle cx="4" cy="18" r="1" fill="currentColor"/></svg>
+            <span class="queue-count" id="queue-count">0</span>
+          </button>
+
+          <div class="volume-control">
+            <button type="button" class="icon-btn" id="mute-btn" aria-label="Mute">
+              <svg class="vol-on" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+              <svg class="vol-off" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" hidden><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>
+            </button>
+            <input type="range" class="volume-slider" id="volume-slider" min="0" max="1" step="0.02" value="0.85" aria-label="Volume" />
+          </div>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Native Google / YouTube Account Connection Dialog -->
+  <dialog class="auth-dialog" id="auth-dialog" aria-labelledby="auth-dialog-title">
+    <div class="dialog-head">
+      <div>
+        <h2 id="auth-dialog-title">Connect Google Account</h2>
+        <p class="dialog-sub">Sync your YouTube Music Liked Songs, Saved Albums, and Playlists directly inside TerminusM.</p>
+      </div>
+      <button type="button" class="icon-btn" id="close-auth-dialog" aria-label="Close dialog">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <div class="dialog-account-summary" id="dialog-account-summary" hidden>
+      <div class="account-badge-row">
+        <div id="dialog-avatar-slot"></div>
+        <div>
+          <div class="dialog-acc-name" id="dialog-acc-name">Connected</div>
+          <div class="dialog-acc-meta" id="dialog-acc-meta"></div>
+        </div>
+      </div>
+      <div class="dialog-acc-actions">
+        <button type="button" class="btn btn-primary btn-sm" id="dialog-sync-now-btn">Sync Now</button>
+        <button type="button" class="btn btn-danger btn-sm" id="dialog-disconnect-btn">Disconnect</button>
+      </div>
+    </div>
+
+    <div class="google-signin-card">
+      <div class="auth-primary-block">
+        <button type="button" class="btn-google" id="browser-oauth-btn">
+          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"/>
+            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"/>
+            <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"/>
+            <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"/>
+          </svg>
+          <span id="browser-oauth-label">Sign in via Default Browser</span>
+        </button>
+        <p class="auth-method-note">Opens Chrome / Edge / Firefox (already signed in) &middot; 1-click account picker &middot; Syncs Liked Songs &amp; Playlists</p>
+
+        <div class="browser-oauth-actions" id="browser-oauth-actions" hidden>
+          <button type="button" class="btn btn-secondary btn-sm" id="browser-oauth-reopen-btn">Open Browser Again</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="browser-oauth-cancel-btn">Cancel</button>
+        </div>
+
+        <details class="oauth-setup-box" id="oauth-client-setup">
+          <summary class="oauth-setup-summary" id="oauth-client-summary">One-time setup: Google Desktop Client ID</summary>
+          <div class="oauth-setup-body">
+            <p class="oauth-setup-note">
+              Create a free <strong>Desktop app</strong> OAuth Client ID in Google Cloud Console and enable <strong>YouTube Data API v3</strong>. Stored 100% locally in SQLite so your account stays private.
+            </p>
+            <label class="field-label" for="oauth-client-id-input">Google Desktop OAuth Client ID</label>
+            <input
+              id="oauth-client-id-input"
+              class="field-input"
+              type="text"
+              autocomplete="off"
+              placeholder="123456789-xxxx.apps.googleusercontent.com"
+            />
+            <label class="field-label" for="oauth-client-secret-input" style="margin-top:8px">Client Secret (optional for Desktop apps)</label>
+            <input
+              id="oauth-client-secret-input"
+              class="field-input"
+              type="password"
+              autocomplete="off"
+              placeholder="GOCSPX-..."
+            />
+            <div class="oauth-setup-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="save-oauth-config-btn">Save Locally</button>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <div class="auth-method-divider" role="presentation">
+        <span>or full YouTube Music sync</span>
+      </div>
+
+      <div class="auth-secondary-block">
+        <button type="button" class="btn-google-secondary" id="google-signin-btn">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/>
+            <polygon points="10 8.5 16 12 10 15.5 10 8.5" fill="currentColor" stroke="none"/>
+          </svg>
+          <span id="google-signin-label">Full YouTube Music Sync (Built-in Window)</span>
+        </button>
+        <p class="auth-method-note">Remembers account locally &middot; Also syncs Saved Albums, Play History &amp; Personalized Explore</p>
+      </div>
+
+      <div class="google-auth-status" id="google-auth-status" hidden></div>
+
+      <div class="privacy-pledge">
+        <svg class="privacy-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          <path d="m9 12 2 2 4-4"/>
+        </svg>
+        <div class="privacy-copy">
+          <div class="privacy-title">100% Local on Your PC</div>
+          <p class="privacy-desc">
+            Sign in via your default browser (OAuth 2.0 PKCE) or the persistent built-in window. TerminusM has no backend servers or telemetry — all tokens, library metadata, and offline tracks stay on your drive:
+          </p>
+          <div class="privacy-path-row">
+            <code class="privacy-path" id="local-data-path">Local app data folder</code>
+            <button type="button" class="btn btn-ghost btn-sm desktop-only-inline" id="open-data-dir-btn">Open Folder</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <details class="advanced-auth" id="advanced-auth-details">
+      <summary class="advanced-auth-summary">Advanced: Manual Cookie or OAuth2 Import</summary>
+      <div class="advanced-auth-body">
+        <div class="segmented-tabs dialog-tabs" role="tablist">
+          <button class="seg-tab is-active" type="button" role="tab" data-auth-tab="cookie">Cookie / cURL</button>
+          <button class="seg-tab" type="button" role="tab" data-auth-tab="oauth">OAuth2 Token</button>
+        </div>
+
+        <form id="cookie-auth-form" class="auth-form">
+          <p class="auth-note">
+            For headless <code>--web</code> mode or manual session import, paste a <code>Cookie</code> header or <strong>Copy as cURL</strong> from <code>music.youtube.com</code>.
+          </p>
+          <label class="field-label" for="cookie-input">Pasted cURL command or Cookie header</label>
+          <textarea
+            id="cookie-input"
+            class="field-textarea"
+            rows="3"
+            placeholder="curl 'https://music.youtube.com/youtubei/v1/browse' -H 'cookie: SAPISID=...; ...'"
+            required
+          ></textarea>
+          <div class="form-error" id="auth-error" hidden></div>
+          <div class="dialog-footer">
+            <button type="button" class="btn btn-ghost" id="cancel-cookie-auth">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="submit-cookie-auth">Connect &amp; Sync</button>
+          </div>
+        </form>
+
+        <form id="oauth-auth-form" class="auth-form" hidden>
+          <p class="auth-note">
+            Paste a Google OAuth2 access token with <code>https://www.googleapis.com/auth/youtube.readonly</code> scope. Note: Data API v3 syncs Liked Videos and Playlists; Saved Albums require Google Sign-In or Cookie.
+          </p>
+          <label class="field-label" for="oauth-input">OAuth2 Access Token</label>
+          <input
+            id="oauth-input"
+            class="field-input"
+            type="password"
+            placeholder="ya29.a0Af..."
+            required
+          />
+          <div class="form-error" id="oauth-error" hidden></div>
+          <div class="dialog-footer">
+            <button type="button" class="btn btn-ghost" id="cancel-oauth-auth">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="submit-oauth-auth">Connect &amp; Sync</button>
+          </div>
+        </form>
+      </div>
+    </details>
+  </dialog>
+
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
+  <audio id="audio-engine" crossorigin="anonymous" preload="auto"></audio>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

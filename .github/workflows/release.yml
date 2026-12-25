@@ -1,0 +1,74 @@
+name: Release TerminusM
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build & Publish Windows Release
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Clippy lint gate
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run unit & regression tests
+        run: cargo test
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package binary & SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $assetName = "terminus-m-windows-x64.exe"
+          Copy-Item "target/release/terminus-m.exe" $assetName -Force
+          $hash = (Get-FileHash -Path $assetName -Algorithm SHA256).Hash.ToLower()
+          "$hash  $assetName" | Set-Content -Path "SHA256SUMS.txt" -NoNewline -Encoding ascii
+          $isPre = if ("${{ github.ref_name }}" -match "-") { "true" } else { "false" }
+          "IS_PRERELEASE=$isPre" >> $env:GITHUB_ENV
+          Write-Host "Packaged $assetName ($hash), prerelease=$isPre"
+
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}" -replace '^v', ''
+          $notesFile = "release_notes.md"
+          if (Test-Path "CHANGELOG.md") {
+            $content = Get-Content "CHANGELOG.md" -Raw
+            $pattern = "(?ms)^## \[" + [regex]::Escape($tag) + "\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)"
+            if ($content -match $pattern) {
+              $Matches[1].Trim() | Set-Content -Path $notesFile -Encoding utf8
+              Write-Host "Extracted notes for $tag from CHANGELOG.md"
+              exit 0
+            }
+          }
+          "### Notes`n- Release ${{ github.ref_name }}" | Set-Content -Path $notesFile -Encoding utf8
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            terminus-m-windows-x64.exe
+            SHA256SUMS.txt
+          body_path: release_notes.md
+          prerelease: ${{ env.IS_PRERELEASE == 'true' }}
+          generate_release_notes: false
