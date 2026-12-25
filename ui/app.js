@@ -164,6 +164,7 @@ const els = {
   workspace: document.getElementById("workspace"),
   viewRoot: document.getElementById("view-root"),
   sideDrawer: document.getElementById("side-drawer"),
+  studioRailSpectrum: document.getElementById("studio-rail-spectrum"),
   drawerBody: document.getElementById("drawer-body"),
   closeDrawerBtn: document.getElementById("close-drawer-btn"),
   drawerTabs: Array.from(document.querySelectorAll("[data-drawer-tab]")),
@@ -250,11 +251,11 @@ const els = {
   toastStack: document.getElementById("toast-stack"),
 };
 
-const spectrum = new AcousticSpectrum(els.spectrumStrip, { mode: "pulse-ticks", barCount: 64 });
-const coverSpectrum = new AcousticSpectrum(null, { mode: "aurora", barCount: 36 });
+const spectrum = new AcousticSpectrum(els.spectrumStrip, { mode: "horizon-eq", barCount: 96 });
+const railSpectrum = new AcousticSpectrum(els.studioRailSpectrum, { mode: "aurora", barCount: 36 });
 const stageSpectrum = new AcousticSpectrum(els.stageSpectrum, { mode: "studio", barCount: 64 });
 stageSpectrum.setActive(false);
-coverSpectrum.setActive(state.drawerOpen && state.drawerTab === "now");
+railSpectrum.setActive(state.drawerOpen);
 const dsp = new TerminusAudioDSP();
 const nativeState = {
   playing: false,
@@ -363,7 +364,7 @@ async function pollNativeEngineOnce() {
 
     if (Array.isArray(snap.spectrum)) {
       spectrum.setExternalSpectrum(snap.spectrum);
-      coverSpectrum.setExternalSpectrum(snap.spectrum);
+      railSpectrum.setExternalSpectrum(snap.spectrum);
       stageSpectrum.setExternalSpectrum(snap.spectrum);
     }
 
@@ -601,7 +602,7 @@ function initDesktopWindowControls() {
 function setAmbientRgb(r, g, b) {
   document.documentElement.style.setProperty("--ambient-rgb", `${r}, ${g}, ${b}`);
   spectrum.setAccentRgb(r, g, b);
-  coverSpectrum.setAccentRgb(r, g, b);
+  railSpectrum.setAccentRgb(r, g, b);
   stageSpectrum.setAccentRgb(r, g, b);
 }
 
@@ -1117,7 +1118,7 @@ function renderRailLibrary() {
 function ensureAudioGraph() {
   if (isNativeEngine()) {
     spectrum.attachAnalyser(null);
-    coverSpectrum.attachAnalyser(null);
+    railSpectrum.attachAnalyser(null);
     stageSpectrum.attachAnalyser(null);
     scheduleNativeEnginePoll();
     return;
@@ -1126,7 +1127,7 @@ function ensureAudioGraph() {
     const analyser = dsp.attachMediaElement(els.audio);
     if (analyser) {
       spectrum.attachAnalyser(analyser);
-      coverSpectrum.attachAnalyser(analyser);
+      railSpectrum.attachAnalyser(analyser);
       stageSpectrum.attachAnalyser(analyser);
       applyMasterVolume(Number(els.volumeSlider.value), els.audio.muted, true);
     }
@@ -1868,7 +1869,7 @@ function setPlayingState(playing) {
     els.playPauseBtn.setAttribute("aria-label", playing ? "Pause" : "Play");
   }
   spectrum.setPlaying(playing);
-  coverSpectrum.setPlaying(playing);
+  railSpectrum.setPlaying(playing);
   stageSpectrum.setPlaying(playing);
   document.querySelectorAll(".eq-mini-bars").forEach((el) => {
     el.classList.toggle("is-paused", !playing);
@@ -2232,11 +2233,11 @@ function toggleDrawer(forceState = null, targetTab = null) {
     // ignore storage quota errors
   }
   syncStudioDockButtons();
-  coverSpectrum.setActive(next && state.drawerTab === "now");
+  railSpectrum.setActive(next);
   if (next) {
     renderDrawer();
     openDrawerAnimated(els.sideDrawer);
-    requestAnimationFrame(() => coverSpectrum.resize());
+    requestAnimationFrame(() => railSpectrum.resize());
   } else {
     closeDrawerAnimated(els.sideDrawer);
   }
@@ -2261,7 +2262,6 @@ async function renderDrawer() {
   if (state.drawerTab === "now") {
     const track = getCurrentTrack();
     if (!track) {
-      coverSpectrum.rebindContainer(null);
       const quickList = (state.library.recentHistory || []).slice(0, 5);
       const likedFallback = quickList.length ? quickList : (state.library.likedSongs || []).slice(0, 5);
       const quickHtml = likedFallback.length
@@ -2276,7 +2276,6 @@ async function renderDrawer() {
             <div class="studio-cover-placeholder" aria-hidden="true">
               <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>
             </div>
-            <div class="studio-cover-vis"><div class="studio-cover-spectrum" id="studio-cover-spectrum" aria-hidden="true"></div></div>
           </div>
           <div>
             <div class="studio-title-btn">Studio Ready</div>
@@ -2287,8 +2286,6 @@ async function renderDrawer() {
           </div>
         </div>
         ${quickHtml}`;
-      coverSpectrum.setActive(state.drawerOpen);
-      coverSpectrum.rebindContainer(document.getElementById("studio-cover-spectrum"));
       bindQueueInteractions(
         document.getElementById("studio-quick-card"),
         (idx) => playTrackList(likedFallback, idx),
@@ -2325,7 +2322,6 @@ async function renderDrawer() {
           <button type="button" class="studio-cover-expand" id="studio-expand-cover" aria-label="Expand full stage" title="Expand Full Stage (F)">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
           </button>
-          <div class="studio-cover-vis"><div class="studio-cover-spectrum" id="studio-cover-spectrum" aria-hidden="true"></div></div>
         </div>
         <div>
           <div class="marquee-wrap" id="studio-title-wrap">
@@ -2380,9 +2376,6 @@ async function renderDrawer() {
     bindDynamicLinks(els.drawerBody, []);
     bindImageReveal(els.drawerBody);
     bindAllHdFallbacks(els.drawerBody);
-    coverSpectrum.setActive(state.drawerOpen);
-    coverSpectrum.rebindContainer(document.getElementById("studio-cover-spectrum"));
-    coverSpectrum.setPlaying(!isPlaybackPaused());
     const titleWrap = document.getElementById("studio-title-wrap");
     syncMarqueeText(titleWrap);
     animateStudioCoverSwap(document.getElementById("studio-cover-img"), [
@@ -2423,9 +2416,6 @@ async function renderDrawer() {
     });
     return;
   }
-
-  coverSpectrum.rebindContainer(null);
-  coverSpectrum.setActive(false);
 
   if (state.drawerTab === "queue") {
     if (!state.queue.length) {
@@ -6329,7 +6319,7 @@ window.addEventListener("resize", () => {
   marqueeResizeTimer = setTimeout(() => {
     syncMarqueeText(els.npTitleWrap);
     syncMarqueeText(document.getElementById("studio-title-wrap"));
-    if (state.drawerOpen && state.drawerTab === "now") coverSpectrum.resize();
+    if (state.drawerOpen) railSpectrum.resize();
   }, 150);
 });
 

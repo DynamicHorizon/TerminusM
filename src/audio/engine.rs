@@ -20,8 +20,10 @@ const DEFAULT_CROSSFADE_SEC: f64 = 3.0;
 const MAX_CROSSFADE_SEC: f64 = 8.0;
 
 pub fn equal_power_gains(t: f64) -> (f32, f32) {
-    let u = t.clamp(0.0, 1.0) * std::f64::consts::FRAC_PI_2;
-    (u.cos() as f32, u.sin() as f32)
+    let u = t.clamp(0.0, 1.0);
+    // S-curve equal-power law: preserves g_out^2 + g_in^2 == 1.0 with zero slope at t=0 and t=1.
+    let s = 0.5 - 0.5 * (u * std::f64::consts::PI).cos();
+    ((1.0 - s).sqrt() as f32, s.sqrt() as f32)
 }
 
 enum EngineCommand {
@@ -68,7 +70,7 @@ struct ActiveCrossfade {
 impl ActiveCrossfade {
     fn from_preloaded(pre: PreloadedTrack, out_rate: u32, crossfade_sec: f64) -> Self {
         let total_frames = ((crossfade_sec * out_rate.max(8000) as f64).round() as u64).max(1);
-        Self {
+        let mut xf = Self {
             incoming_req: pre.req,
             incoming_dec: pre.decoder,
             incoming_resampler: pre.resampler,
@@ -80,6 +82,35 @@ impl ActiveCrossfade {
             frames_mixed: 0,
             total_frames,
             incoming_eof: false,
+        };
+        xf.trim_leading_silence(out_rate);
+        xf
+    }
+
+    fn trim_leading_silence(&mut self, out_rate: u32) {
+        const SILENCE_THRESH: f32 = 0.004; // ~ -48 dBFS
+        let max_trim_frames = (out_rate.max(8000) as f64 * 1.5) as u64;
+        let mut trimmed: u64 = 0;
+        while trimmed < max_trim_frames && !self.incoming_eof {
+            self.fill_incoming(2048);
+            if self.incoming_offset + 1 >= self.incoming_pcm.len() {
+                break;
+            }
+            let mut found_audio = false;
+            while self.incoming_offset + 1 < self.incoming_pcm.len() && trimmed < max_trim_frames {
+                let l = self.incoming_pcm[self.incoming_offset].abs();
+                let r = self.incoming_pcm[self.incoming_offset + 1].abs();
+                if l >= SILENCE_THRESH || r >= SILENCE_THRESH {
+                    found_audio = true;
+                    break;
+                }
+                self.incoming_offset += 2;
+                self.incoming_frames_read += 1;
+                trimmed += 1;
+            }
+            if found_audio {
+                break;
+            }
         }
     }
 
@@ -364,6 +395,7 @@ fn run_engine_worker(
     let mut queued_next: Option<EnginePlayRequest> = None;
     let mut preloaded_next: Option<PreloadedTrack> = None;
     let mut active_xfade: Option<ActiveCrossfade> = None;
+    let mut outro_silent_frames: u64 = 0;
 
     #[allow(clippy::too_many_arguments)]
     let publish_snapshot = |snap_lock: &Arc<RwLock<EngineStateSnapshot>>,
@@ -480,6 +512,7 @@ fn run_engine_worker(
                     queued_next = None;
                     preloaded_next = None;
                     active_xfade = None;
+                    outro_silent_frames = 0;
 
                     // Clear old ring buffer safely before starting the new track
                     output.set_active(false);
@@ -642,6 +675,7 @@ fn run_engine_worker(
                     queued_next = None;
                     preloaded_next = None;
                     active_xfade = None;
+                    outro_silent_frames = 0;
                     playing = false;
                     buffering = false;
                     track_eof = false;
@@ -674,6 +708,7 @@ fn run_engine_worker(
                 }
                 EngineCommand::Seek(target) => {
                     active_xfade = None;
+                    outro_silent_frames = 0;
                     if let Some(ref mut dec) = decoder {
                         match dec.seek(target) {
                             Ok(actual) => {
@@ -826,18 +861,34 @@ fn run_engine_worker(
         // Helper closure-style transition macros for promoting an incoming track
         macro_rules! promote_preloaded {
             ($pre:expr, $reset_base:expr) => {{
-                let pre = $pre;
-                let next_vid = pre.req.video_id.clone();
-                let next_dur = pre.decoder.duration_sec();
-                decoder = Some(pre.decoder);
-                resampler = pre.resampler;
+                let mut xf = ActiveCrossfade::from_preloaded($pre, out_rate, 0.05);
+                let next_vid = xf.incoming_req.video_id.clone();
+                let next_dur = xf.incoming_dec.duration_sec();
+                let promoted_base = ($reset_base as f64)
+                    .max(xf.incoming_frames_read as f64 / out_rate.max(8000) as f64);
+                dsp.notify_seamless_transition(
+                    xf.incoming_req.title,
+                    xf.incoming_req.artist,
+                    xf.incoming_req.loudness_db,
+                );
+                if xf.incoming_offset < xf.incoming_pcm.len() {
+                    let tail = &mut xf.incoming_pcm[xf.incoming_offset..];
+                    dsp.process_interleaved(tail);
+                    if pending_offset >= pending_pcm.len() {
+                        pending_pcm.clear();
+                        pending_offset = 0;
+                    }
+                    pending_pcm.extend_from_slice(tail);
+                }
+                decoder = Some(xf.incoming_dec);
+                resampler = xf.incoming_resampler;
                 current_video_id = Some(next_vid);
                 duration_sec = next_dur;
-                position_base_sec = $reset_base;
+                position_base_sec = promoted_base;
                 position_frames_pushed = 0;
-                track_eof = false;
+                track_eof = xf.incoming_eof;
                 eof_drain_deadline = None;
-                dsp.notify_track(pre.req.title, pre.req.artist, pre.req.loudness_db);
+                outro_silent_frames = 0;
                 queued_next = None;
                 auto_transition_seq = auto_transition_seq.wrapping_add(1);
                 publish_snapshot(
@@ -867,7 +918,7 @@ fn run_engine_worker(
                 let next_vid = xf.incoming_req.video_id.clone();
                 let next_dur = xf.incoming_dec.duration_sec();
                 let promoted_base = xf.incoming_frames_read as f64 / out_rate.max(8000) as f64;
-                dsp.notify_track(
+                dsp.notify_seamless_transition(
                     xf.incoming_req.title,
                     xf.incoming_req.artist,
                     xf.incoming_req.loudness_db,
@@ -889,6 +940,7 @@ fn run_engine_worker(
                 position_frames_pushed = 0;
                 track_eof = xf.incoming_eof;
                 eof_drain_deadline = None;
+                outro_silent_frames = 0;
                 queued_next = None;
                 preloaded_next = None;
                 auto_transition_seq = auto_transition_seq.wrapping_add(1);
@@ -916,22 +968,17 @@ fn run_engine_worker(
         // Actively decode -> optional crossfade mix -> f64 DSP -> push to lock-free ringbuf
         if playing {
             if !track_eof && active_xfade.is_none() && duration_sec > crossfade_sec + 2.0 {
-                let rb_frames = prod.occupied_len() as f64 / 2.0;
-                let pos_sec = compute_playback_position_sec(
-                    position_base_sec,
-                    position_frames_pushed,
-                    rb_frames,
-                    out_rate,
-                    duration_sec,
-                );
-                let remaining = (duration_sec - pos_sec).max(0.0);
-                let trigger_preload = (crossfade_sec + 4.5).max(5.5);
+                // Track decoder time (ahead of ringbuf) so the S-curve finishes cleanly at EOF.
+                let decoded_sec =
+                    position_base_sec + position_frames_pushed as f64 / out_rate.max(8000) as f64;
+                let decoder_remaining = (duration_sec - decoded_sec).max(0.0);
+                let trigger_preload = (crossfade_sec + 12.0).max(14.0);
 
-                if preloaded_next.is_none() && !preload_in_flight && remaining <= trigger_preload {
+                if preloaded_next.is_none() && !preload_in_flight && decoder_remaining <= trigger_preload {
                     if let Some(ref next_req) = queued_next {
                         preload_in_flight = true;
                         let my_gen = preload_gen;
-                        let req_clone = next_req.clone();
+                        let mut req_clone = next_req.clone();
                         let res_clone = Arc::clone(&resolver);
                         let db_clone = Arc::clone(&db);
                         let rt_clone = rt.clone();
@@ -947,6 +994,10 @@ fn run_engine_worker(
                                     &rt_clone,
                                     &cancel_clone,
                                 );
+                                if req_clone.loudness_db.is_none() {
+                                    req_clone.loudness_db =
+                                        res_clone.get_cached_loudness_db(&req_clone.video_id);
+                                }
                                 let _ = tx_clone.send(PreloadResult {
                                     gen: my_gen,
                                     req: req_clone,
@@ -956,10 +1007,18 @@ fn run_engine_worker(
                     }
                 }
 
-                if crossfade_sec > 0.05 && remaining <= crossfade_sec && preloaded_next.is_some() {
+                let outro_bridge_ready = outro_silent_frames
+                    >= (out_rate.max(8000) as f64 * 0.35) as u64
+                    && decoder_remaining <= crossfade_sec + 4.5;
+                if crossfade_sec > 0.05
+                    && preloaded_next.is_some()
+                    && (decoder_remaining <= crossfade_sec || outro_bridge_ready)
+                {
                     if let Some(pre) = preloaded_next.take() {
+                        let blend_sec = decoder_remaining.min(crossfade_sec).max(0.25);
                         active_xfade =
-                            Some(ActiveCrossfade::from_preloaded(pre, out_rate, crossfade_sec));
+                            Some(ActiveCrossfade::from_preloaded(pre, out_rate, blend_sec));
+                        outro_silent_frames = 0;
                     }
                 }
             }
@@ -978,6 +1037,23 @@ fn run_engine_worker(
                         Ok(DecodeStep::Samples(n)) if n > 0 => {
                             resampler.process_stereo(&raw_pcm, &mut resampled_pcm);
                             if !resampled_pcm.is_empty() {
+                                if active_xfade.is_none() && preloaded_next.is_some() {
+                                    let decoded_sec = position_base_sec
+                                        + position_frames_pushed as f64 / out_rate.max(8000) as f64;
+                                    let dec_rem = (duration_sec - decoded_sec).max(0.0);
+                                    if dec_rem <= crossfade_sec + 4.5 {
+                                        let peak = resampled_pcm
+                                            .iter()
+                                            .fold(0.0f32, |m, &s| m.max(s.abs()));
+                                        if peak < 0.008 {
+                                            outro_silent_frames += (resampled_pcm.len() / 2) as u64;
+                                        } else {
+                                            outro_silent_frames = 0;
+                                        }
+                                    } else {
+                                        outro_silent_frames = 0;
+                                    }
+                                }
                                 let mut promote_now = false;
                                 if let Some(ref mut xf) = active_xfade {
                                     xf.fill_incoming(resampled_pcm.len());
@@ -1107,8 +1183,11 @@ mod tests {
         }
         let (o0, i0) = equal_power_gains(0.0);
         let (o1, i1) = equal_power_gains(1.0);
+        let (_, i_early) = equal_power_gains(0.02);
         assert!((o0 - 1.0).abs() < 1e-5 && i0.abs() < 1e-5);
         assert!(o1.abs() < 1e-5 && (i1 - 1.0).abs() < 1e-5);
+        // S-curve starts gently (slope ~0) rather than jumping steeply at t=0.02
+        assert!(i_early < 0.04, "expected gentle S-curve onset, got {i_early}");
     }
 
     #[test]

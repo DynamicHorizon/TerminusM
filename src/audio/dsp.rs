@@ -1157,6 +1157,21 @@ impl RustAudioDsp {
         self.apply_targets(false, 0.03);
     }
 
+    pub fn notify_seamless_transition(
+        &mut self,
+        title: Option<String>,
+        artist: Option<String>,
+        loudness_db: Option<f64>,
+    ) {
+        self.track_title = title;
+        self.artist_name = artist;
+        self.loudness_db = loudness_db.filter(|v| v.is_finite());
+        self.last_mir_features = None;
+        self.mir.reset_track();
+        // Keep limiter, room reverb tail, spectrum, and active profile intact so the handoff is pop-free.
+        self.apply_targets(false, 0.85);
+    }
+
     pub fn notify_loudness(&mut self, loudness_db: f64) {
         if !loudness_db.is_finite() {
             return;

@@ -63,7 +63,7 @@ try {
         "dsp-intensity-select",
         "dsp-output-select",
         "dsp-crossfade-select",
-        "studio-cover-spectrum",
+        "studio-rail-spectrum",
         "auto-mode-pill",
         "sound-pipeline-val",
         "sound-auto-headroom-val",

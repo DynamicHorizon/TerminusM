@@ -376,6 +376,44 @@ fn open_wasapi_shared(
 }
 
 #[cfg(windows)]
+fn apply_declick_ramp(buf: &mut [f32], gain: &mut f32, target: f32, step: f32) {
+    let mut g = *gain;
+    if (g - target).abs() <= 1e-5 {
+        if target <= 1e-5 {
+            buf.fill(0.0);
+        }
+        *gain = target;
+        return;
+    }
+    for frame in buf.as_chunks_mut::<2>().0 {
+        if g < target {
+            g = (g + step).min(target);
+        } else if g > target {
+            g = (g - step).max(target);
+        }
+        frame[0] *= g;
+        frame[1] *= g;
+    }
+    *gain = g;
+}
+
+#[cfg(windows)]
+fn decay_tail(buf: &mut [f32], last_l: f32, last_r: f32) {
+    let total_frames = buf.len() / 2;
+    let decay_frames = total_frames.min(64);
+    for (i, frame) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+        if i < decay_frames {
+            let t = 1.0 - (i as f32 + 1.0) / (decay_frames as f32 + 1.0);
+            frame[0] = last_l * t;
+            frame[1] = last_r * t;
+        } else {
+            frame[0] = 0.0;
+            frame[1] = 0.0;
+        }
+    }
+}
+
+#[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn run_wasapi_thread(
     mut consumer: HeapCons<f32>,
@@ -423,6 +461,7 @@ fn run_wasapi_thread(
 
         let (client, render, ev, pcm_fmt, opened_status) = opened;
         let buffer_frames = client.get_buffer_size().unwrap_or(1024) as usize;
+        let ramp_step = 1.0 / (opened_status.sample_rate.max(8000) as f32 * 0.015);
         if let Ok(mut st) = status.lock() {
             *st = opened_status;
         }
@@ -440,13 +479,35 @@ fn run_wasapi_thread(
         }
 
         let mut error_retries = 0u32;
-        while active.load(Ordering::Acquire) && !shutdown.load(Ordering::Acquire) {
+        let mut ramp_gain: f32 = 0.0;
+        let mut last_l: f32 = 0.0;
+        let mut last_r: f32 = 0.0;
+        let mut fading_out = false;
+        let mut silent_tail_periods: u8 = 0;
+
+        while !shutdown.load(Ordering::Acquire) {
             let cur_mode = desired_mode.lock().map(|g| *g).unwrap_or(WasapiMode::Shared);
             if cur_mode != mode {
                 break; // Re-open immediately for requested Shared <-> Exclusive switch
             }
             if mode == WasapiMode::Exclusive && desired_rate.load(Ordering::Acquire) as u32 != req_rate {
                 break;
+            }
+
+            let want_active = active.load(Ordering::Acquire);
+            if want_active {
+                if fading_out || silent_tail_periods > 0 {
+                    // Resumed mid-fade: smoothly ramp right back up without closing hardware!
+                    fading_out = false;
+                    silent_tail_periods = 0;
+                }
+            } else if !fading_out && silent_tail_periods == 0 {
+                if ramp_gain > 0.001 {
+                    fading_out = true;
+                    silent_tail_periods = 1;
+                } else {
+                    break;
+                }
             }
 
             if ev.wait_for_event(100).is_err() {
@@ -470,11 +531,38 @@ fn run_wasapi_thread(
             let samples_needed = frames * 2;
             if flush_flag.swap(false, Ordering::AcqRel) {
                 consumer.clear();
+                ramp_gain = 0.0;
+                last_l = 0.0;
+                last_r = 0.0;
             }
-            let got = consumer.pop_slice(&mut f32_buf[..samples_needed]);
-            if got < samples_needed {
-                f32_buf[got..samples_needed].fill(0.0);
+
+            if !fading_out && silent_tail_periods > 0 {
+                f32_buf[..samples_needed].fill(0.0);
+                last_l = 0.0;
+                last_r = 0.0;
+                silent_tail_periods -= 1;
+            } else {
+                let got = consumer.pop_slice(&mut f32_buf[..samples_needed]);
+                if got < samples_needed {
+                    decay_tail(&mut f32_buf[got..samples_needed], last_l, last_r);
+                    if !fading_out && got == 0 {
+                        ramp_gain = 0.0;
+                    }
+                }
+                let target_gain = if fading_out { 0.0 } else { 1.0 };
+                apply_declick_ramp(&mut f32_buf[..samples_needed], &mut ramp_gain, target_gain, ramp_step);
+                if samples_needed >= 2 {
+                    last_l = f32_buf[samples_needed - 2];
+                    last_r = f32_buf[samples_needed - 1];
+                }
+                if fading_out && ramp_gain <= 0.001 {
+                    fading_out = false;
+                }
+                if got < samples_needed && !fading_out {
+                    ramp_gain = 0.0;
+                }
             }
+
             encode_stereo_frames(
                 &f32_buf[..samples_needed],
                 &mut byte_buf,
@@ -484,9 +572,41 @@ fn run_wasapi_thread(
             if render.write_to_device(&byte_buf, None).is_err() {
                 break;
             }
+
+            if !want_active && !fading_out && silent_tail_periods == 0 {
+                break;
+            }
         }
 
         let _ = client.stop_stream();
         // Dropping `client` immediately releases Exclusive mode hardware access when paused/stopped!
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::{apply_declick_ramp, decay_tail};
+
+    #[test]
+    fn declick_ramp_eliminates_step_discontinuity() {
+        let mut buf = vec![0.8f32; 200];
+        let mut gain = 0.0f32;
+        let step = 1.0 / 50.0;
+        apply_declick_ramp(&mut buf, &mut gain, 1.0, step);
+        assert!(buf[0].abs() < 0.03);
+        assert!((buf[198] - 0.8).abs() < 1e-4);
+        assert!((gain - 1.0).abs() < 1e-4);
+
+        let mut fade_out = vec![0.8f32; 200];
+        apply_declick_ramp(&mut fade_out, &mut gain, 0.0, step);
+        assert!(fade_out[0] > 0.75);
+        assert!(fade_out[199].abs() < 1e-4);
+        assert!(gain.abs() < 1e-4);
+
+        let mut tail = vec![0.0f32; 256];
+        decay_tail(&mut tail, 0.5, -0.5);
+        assert!(tail[0] > 0.45 && tail[0] < 0.5);
+        assert!(tail[1] < -0.45 && tail[1] > -0.5);
+        assert_eq!(tail[200], 0.0);
     }
 }

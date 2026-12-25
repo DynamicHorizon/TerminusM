@@ -471,7 +471,7 @@ export class AcousticSpectrum {
     const opts =
       typeof options === "number" ? { mode: "studio", barCount: options } : options || {};
     this.containerEl = containerEl;
-    this.mode = ["studio", "aurora", "pulse-ticks", "ribbon"].includes(opts.mode)
+    this.mode = ["studio", "aurora", "horizon-eq", "pulse-ticks", "ribbon"].includes(opts.mode)
       ? opts.mode
       : "ribbon";
     this.barCount = Math.max(16, opts.barCount || (this.mode === "studio" ? 64 : 48));
@@ -803,10 +803,93 @@ export class AcousticSpectrum {
       this.drawStudio();
     } else if (this.mode === "aurora") {
       this.drawAurora();
+    } else if (this.mode === "horizon-eq") {
+      this.drawHorizonEq();
     } else if (this.mode === "pulse-ticks") {
       this.drawPulseTicks();
     } else {
       this.drawRibbon();
+    }
+  }
+
+  drawHorizonEq() {
+    const ctx = this.ctx;
+    const w = this.width;
+    const h = this.height;
+    const n = this.barCount;
+    const usableH = Math.max(12, h - 4);
+    const { r, g, b, hiR, hiG, hiB, loR, loG, loB } = this.getPalette();
+
+    ctx.clearRect(0, 0, w, h);
+
+    // Subtle console baseline hairline
+    ctx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.22)`;
+    ctx.fillRect(0, h - 1, w, 1);
+
+    const step = w / n;
+    const barW = Math.max(2, Math.min(8, step * 0.62));
+    const rad = Math.min(1.8, barW * 0.45);
+    const mid = (n - 1) * 0.5;
+
+    // Soft ambient horizon glow rising off the seek-bar seam weighted by overall energy
+    let maxE = 0;
+    for (let i = 0; i < n; i++) {
+      if (this.levels[i] > maxE) maxE = this.levels[i];
+    }
+    if (maxE > 0.015) {
+      const glowH = Math.min(h, Math.max(8, usableH * (0.45 + maxE * 0.6)));
+      const glowGrad = ctx.createLinearGradient(0, h, 0, h - glowH);
+      glowGrad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${(0.18 + maxE * 0.18).toFixed(2)})`);
+      glowGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+      ctx.fillStyle = glowGrad;
+      ctx.fillRect(0, h - glowH, w, glowH);
+    }
+
+    // 3-stop luminous gradient: deep cover base -> saturated accent -> bright ivory crest
+    const barGrad = ctx.createLinearGradient(0, h, 0, 1);
+    barGrad.addColorStop(0, `rgba(${loR}, ${loG}, ${loB}, 0.58)`);
+    barGrad.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, 0.92)`);
+    barGrad.addColorStop(1, `rgba(${hiR}, ${hiG}, ${hiB}, 0.98)`);
+
+    for (let i = 0; i < n; i++) {
+      const distNorm = Math.abs(i - mid) / Math.max(1, mid);
+      // Mirror energy symmetrically from bass center to airy edges with musical contrast
+      const bandPos = Math.pow(distNorm, 0.92) * (n - 1);
+      const b0 = Math.min(n - 1, Math.floor(bandPos));
+      const b1 = Math.min(n - 1, b0 + 1);
+      const frac = bandPos - b0;
+      const rawL = this.levels[b0] * (1 - frac) + this.levels[b1] * frac;
+      const rawP = this.peaks[b0] * (1 - frac) + this.peaks[b1] * frac;
+
+      const env = 0.24 + 0.76 * Math.pow(Math.cos(distNorm * Math.PI * 0.48), 0.7);
+      const contrast = Math.pow(Math.max(0, Math.min(1, rawL * env * 1.18)), 1.24);
+      const peakC = Math.pow(Math.max(0, Math.min(1, rawP * env * 1.18)), 1.2);
+      const x = (i + 0.5) * step - barW * 0.5;
+
+      if (contrast < 0.015) {
+        ctx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.20)`;
+        ctx.fillRect(x, h - 2, barW, 2);
+      } else {
+        const barH = Math.max(2, contrast * usableH);
+        const y = h - barH;
+        const capR = Math.min(rad, barH * 0.5);
+        ctx.fillStyle = barGrad;
+        ctx.beginPath();
+        ctx.moveTo(x, h);
+        ctx.lineTo(x, y + capR);
+        ctx.quadraticCurveTo(x, y, x + capR, y);
+        ctx.lineTo(x + barW - capR, y);
+        ctx.quadraticCurveTo(x + barW, y, x + barW, y + capR);
+        ctx.lineTo(x + barW, h);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      if (peakC > 0.06) {
+        const py = Math.max(0.5, h - peakC * usableH - 2.5);
+        ctx.fillStyle = `rgba(${hiR}, ${hiG}, ${hiB}, ${Math.min(0.95, 0.35 + peakC * 0.75).toFixed(2)})`;
+        ctx.fillRect(x, py, barW, 1.5);
+      }
     }
   }
 
@@ -817,7 +900,7 @@ export class AcousticSpectrum {
     const n = this.barCount;
     const totalPts = n * 2 - 1;
     const center = n - 1;
-    const maxAmp = Math.max(12, h - 8);
+    const maxAmp = Math.max(8, h - 5);
     const { r, g, b, hiR, hiG, hiB, loR, loG, loB } = this.getPalette();
 
     ctx.clearRect(0, 0, w, h);
@@ -828,7 +911,7 @@ export class AcousticSpectrum {
     for (let i = 0; i < totalPts; i++) {
       const dist = Math.abs(i - center);
       xs[i] = (i / (totalPts - 1)) * w;
-      const e = this.echoLevels[dist] * (0.42 + 0.58 * this.edgeWindow[dist]);
+      const e = this.echoLevels[dist] * (0.28 + 0.72 * this.edgeWindow[dist]);
       if (e > maxVal) maxVal = e;
       ys[i] = h - 1 - e * maxAmp;
     }
@@ -837,16 +920,16 @@ export class AcousticSpectrum {
       ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, 0.28)`;
       ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.moveTo(w * 0.08, h - 1.5);
-      ctx.lineTo(w * 0.92, h - 1.5);
+      ctx.moveTo(w * 0.04, h - 1);
+      ctx.lineTo(w * 0.96, h - 1);
       ctx.stroke();
       return;
     }
 
     // Soft rising mist veil behind the wave
-    const mistGrad = ctx.createLinearGradient(0, h, 0, Math.max(0, h - maxAmp * (0.45 + maxVal * 0.85)));
-    mistGrad.addColorStop(0, `rgba(${loR}, ${loG}, ${loB}, ${(0.22 + maxVal * 0.28).toFixed(2)})`);
-    mistGrad.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, ${(0.08 + maxVal * 0.14).toFixed(2)})`);
+    const mistGrad = ctx.createLinearGradient(0, h, 0, Math.max(0, h - maxAmp * (0.55 + maxVal * 0.75)));
+    mistGrad.addColorStop(0, `rgba(${loR}, ${loG}, ${loB}, ${(0.20 + maxVal * 0.24).toFixed(2)})`);
+    mistGrad.addColorStop(0.6, `rgba(${r}, ${g}, ${b}, ${(0.08 + maxVal * 0.12).toFixed(2)})`);
     mistGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
     ctx.fillStyle = mistGrad;
     ctx.fillRect(0, 0, w, h);
@@ -854,9 +937,9 @@ export class AcousticSpectrum {
     // Back echo fluid wave
     this.traceSmoothPath(ctx, xs, ys, totalPts, h);
     const echoGrad = ctx.createLinearGradient(0, h - maxAmp, 0, h);
-    echoGrad.addColorStop(0, `rgba(${hiR}, ${hiG}, ${hiB}, 0.26)`);
-    echoGrad.addColorStop(0.5, `rgba(${r}, ${g}, ${b}, 0.30)`);
-    echoGrad.addColorStop(1, `rgba(${loR}, ${loG}, ${loB}, 0.08)`);
+    echoGrad.addColorStop(0, `rgba(${hiR}, ${hiG}, ${hiB}, 0.28)`);
+    echoGrad.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, 0.26)`);
+    echoGrad.addColorStop(1, `rgba(${loR}, ${loG}, ${loB}, 0.04)`);
     ctx.fillStyle = echoGrad;
     ctx.fill();
 
@@ -864,12 +947,12 @@ export class AcousticSpectrum {
     ctx.lineWidth = 1;
     for (let i = 0; i < totalPts; i += 3) {
       const dist = Math.abs(i - center);
-      const p = this.peaks[dist] * (0.42 + 0.58 * this.edgeWindow[dist]);
-      if (p < 0.14) continue;
-      const pyTop = Math.max(2, h - 1 - p * maxAmp * 1.06);
-      const pyBot = h - 1 - this.levels[dist] * (0.42 + 0.58 * this.edgeWindow[dist]) * maxAmp;
+      const p = this.peaks[dist] * (0.28 + 0.72 * this.edgeWindow[dist]);
+      if (p < 0.16) continue;
+      const pyTop = Math.max(1, h - 1 - p * maxAmp * 1.04);
+      const pyBot = h - 1 - this.levels[dist] * (0.28 + 0.72 * this.edgeWindow[dist]) * maxAmp;
       const rayGrad = ctx.createLinearGradient(xs[i], pyBot, xs[i], pyTop);
-      rayGrad.addColorStop(0, `rgba(${hiR}, ${hiG}, ${hiB}, ${Math.min(0.42, p * 0.65).toFixed(2)})`);
+      rayGrad.addColorStop(0, `rgba(${hiR}, ${hiG}, ${hiB}, ${Math.min(0.45, p * 0.65).toFixed(2)})`);
       rayGrad.addColorStop(1, `rgba(${hiR}, ${hiG}, ${hiB}, 0)`);
       ctx.strokeStyle = rayGrad;
       ctx.beginPath();
@@ -881,7 +964,7 @@ export class AcousticSpectrum {
     // Primary luminous aurora wave fill
     for (let i = 0; i < totalPts; i++) {
       const dist = Math.abs(i - center);
-      const v = this.levels[dist] * (0.42 + 0.58 * this.edgeWindow[dist]);
+      const v = this.levels[dist] * (0.28 + 0.72 * this.edgeWindow[dist]);
       ys[i] = h - 1 - v * maxAmp;
     }
     this.traceSmoothPath(ctx, xs, ys, totalPts, h);
