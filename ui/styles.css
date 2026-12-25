@@ -4349,9 +4349,14 @@ html.is-desktop .desktop-only-inline {
 /* Updates & About Panel */
 .update-panel {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
   gap: 18px;
   align-items: start;
+  min-width: 0;
+}
+
+.update-panel > .sound-card {
+  min-width: 0;
 }
 
 .update-status-banner {
