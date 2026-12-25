@@ -411,7 +411,10 @@ async function pollNativeEngineOnce() {
       }
     }
 
-    const autoKey = `${snap.wasapiModeActive}|${snap.outputSampleRate}|${snap.outputBitDepth}|${snap.autoProfile?.label || ""}|${snap.statusNote || ""}`;
+    const confKey = Number.isFinite(snap.autoProfile?.confidence)
+      ? snap.autoProfile.confidence.toFixed(2)
+      : "";
+    const autoKey = `${snap.wasapiModeActive}|${snap.outputSampleRate}|${snap.outputBitDepth}|${snap.autoProfile?.label || ""}|${confKey}|${snap.statusNote || ""}`;
     if (autoKey !== nativeState.lastAutoKey) {
       nativeState.lastAutoKey = autoKey;
       refreshDspPill();
@@ -811,13 +814,16 @@ function isTrackOffline(track) {
 function refreshDspPill() {
   const modeLabel = dsp.getSummaryBadge();
   const meta = state.currentAudioMeta;
+  const dockBadge = meta
+    ? `${modeLabel} · ${(meta.codec || "opus").toUpperCase()} ${meta.isOffline ? "OFFLINE" : `${meta.bitrateKbps || 135}k`}`
+    : modeLabel;
   const fullBadge = meta
     ? `${(meta.codec || "opus").toUpperCase()} ${meta.sampleRate ? `${Math.round(meta.sampleRate / 1000)}k` : "48k"} · ${
         meta.isOffline ? "OFFLINE" : `${meta.bitrateKbps || 135}k`
       } · ${modeLabel}`
     : modeLabel;
   if (els.audioDspLabel) {
-    els.audioDspLabel.textContent = fullBadge;
+    els.audioDspLabel.textContent = dockBadge;
   }
   if (els.stageQualityMeta) {
     const engineTag = isNativeEngine() ? "RUST f64 DSP" : "32-BIT FLOAT DSP";
@@ -826,6 +832,12 @@ function refreshDspPill() {
   if (els.audioDspPill) {
     els.audioDspPill.title = fullBadge;
     els.audioDspPill.classList.toggle("is-active", state.view === "settings" && state.settingsTab === "audio");
+    const isCalibrating =
+      dsp.config.spatialMode === "auto" &&
+      !dsp.config.bypassed &&
+      Boolean(dsp.currentTrackMeta.videoId || nativeState.videoId) &&
+      (!dsp.activeAutoProfile || (dsp.activeAutoProfile.confidence || 0) < 0.62);
+    els.audioDspPill.querySelector(".dsp-dot")?.classList.toggle("is-calibrating", isCalibrating);
   }
   renderStageDspPills();
 }
@@ -2587,6 +2599,7 @@ function updateAutoSoundSlots(profile) {
   const modeSel = document.getElementById("dsp-mode-select");
   const intensitySel = document.getElementById("dsp-intensity-select");
   const archEl = document.getElementById("auto-arch-badge");
+  const confEl = document.getElementById("auto-conf-badge");
   const outEl = document.getElementById("auto-output-badge");
   const devEl = document.getElementById("auto-device-name");
   const lufsEl = document.getElementById("auto-lufs-val");
@@ -2615,6 +2628,17 @@ function updateAutoSoundSlots(profile) {
         ? "Bypassed"
         : `Manual · ${SPATIAL_PRESETS[dsp.config.spatialMode]?.shortLabel || "CUSTOM"}`
       : profile?.label || (dsp.currentTrackMeta.videoId || nativeState.videoId ? "Analyzing track…" : "Waiting for playback");
+  }
+  if (confEl) {
+    const hasActiveTrack = Boolean(dsp.currentTrackMeta.videoId || nativeState.videoId);
+    const showConf = isAuto && hasActiveTrack;
+    confEl.hidden = !showConf;
+    if (showConf) {
+      const conf = Number(profile?.confidence || 0);
+      const locked = conf >= 0.62;
+      confEl.classList.toggle("is-locked", locked);
+      confEl.textContent = locked ? `${Math.round(conf * 100)}% LOCK` : "CALIBRATING…";
+    }
   }
   if (outEl) outEl.textContent = resolveCurrentOutputLabel();
   if (devEl) devEl.textContent = dsp.detectedDevice?.deviceName || "Default Audio Output";
@@ -2779,6 +2803,11 @@ function renderSoundView() {
   const sourceStr = formatPipelineLabel();
   const isAuto = cfg.spatialMode === "auto" && !cfg.bypassed;
   const autoP = dsp.activeAutoProfile;
+  const hasActiveTrack = Boolean(dsp.currentTrackMeta.videoId || nativeState.videoId);
+  const autoConf = Number(autoP?.confidence || 0);
+  const showConf = isAuto && hasActiveTrack;
+  const confLocked = autoConf >= 0.62;
+  const confText = confLocked ? `${Math.round(autoConf * 100)}% LOCK` : "CALIBRATING…";
   const activeGains = dsp.getActiveEqGains();
   const activeWidth = isAuto && autoP ? autoP.width : cfg.width;
   const activeSub = isAuto && autoP ? autoP.subPunch : (cfg.subPunch || 0);
@@ -2852,6 +2881,7 @@ function renderSoundView() {
               <div class="auto-badge-row">
                 <span class="auto-mode-pill ${isAuto ? "is-active" : ""}" id="auto-mode-pill">${isAuto ? "AUTO ACTIVE" : "MANUAL"}</span>
                 <span class="auto-arch-badge" id="auto-arch-badge">${esc(archText)}</span>
+                <span class="auto-conf-badge ${confLocked ? "is-locked" : ""}" id="auto-conf-badge"${showConf ? "" : " hidden"}>${esc(confText)}</span>
                 <span class="auto-output-badge" id="auto-output-badge">${esc(resolveCurrentOutputLabel())}</span>
               </div>
               <div class="auto-device-meta">

@@ -1200,25 +1200,48 @@ export class TerminusAudioDSP {
     this.preAnalyserL.getFloatTimeDomainData(this.mirTimeL);
     this.preAnalyserR.getFloatTimeDomainData(this.mirTimeR);
 
-    // RMS & Peak -> Crest Factor (dB) and Mid/Side stereo width ratio
+    // RMS, Peak & 4 sub-block onset punch -> Crest Factor (dB) and Mid/Side stereo width ratio
     let sumSqM = 0;
     let sumSqS = 0;
     let peak = 0;
     let totalSq = 0;
+    let subSq0 = 0;
+    let subSq1 = 0;
+    let subSq2 = 0;
+    let subSq3 = 0;
     const tLen = this.mirTimeL.length;
+    const subLen = Math.max(1, tLen >> 2);
     for (let i = 0; i < tLen; i++) {
       const l = this.mirTimeL[i];
       const r = this.mirTimeR[i];
       const m = 0.5 * (l + r);
       const s = 0.5 * (l - r);
+      const sq = 0.5 * (l * l + r * r);
       sumSqM += m * m;
       sumSqS += s * s;
-      totalSq += 0.5 * (l * l + r * r);
+      totalSq += sq;
+      if (i < subLen) subSq0 += sq;
+      else if (i < subLen * 2) subSq1 += sq;
+      else if (i < subLen * 3) subSq2 += sq;
+      else subSq3 += sq;
       const a = Math.max(Math.abs(l), Math.abs(r));
       if (a > peak) peak = a;
     }
     const rms = Math.sqrt(totalSq / tLen);
     if (rms < 0.008) return; // Ignore silence / intro fade-in
+
+    const sRms0 = Math.sqrt(subSq0 / subLen);
+    const sRms1 = Math.sqrt(subSq1 / subLen);
+    const sRms2 = Math.sqrt(subSq2 / subLen);
+    const sRms3 = Math.sqrt(subSq3 / subLen);
+    const onsetRaw =
+      Math.max(
+        0,
+        sRms1 - sRms0,
+        sRms2 - sRms1,
+        sRms3 - sRms2
+      ) / Math.max(rms, 1e-6);
+    const onsetPunch = clamp(onsetRaw * 0.72, 0, 1, 0);
 
     const crestDb = clamp(20 * Math.log10(peak / Math.max(rms, 1e-6)), 0, 24, 10);
     const stereoWidth = clamp(sumSqS / Math.max(sumSqM + sumSqS, 1e-7) * 2.2, 0, 1, 0.35);
@@ -1230,57 +1253,76 @@ export class TerminusAudioDSP {
     const bandE = this.mirBandE;
     const ratios = this.mirRatios;
     const prevRatios = this.mirPrevRatios;
+    const bandWeights = [0.68, 0.80, 0.92, 1.15, 1.35, 1.65, 2.05];
     let bandTotal = 0;
     let vocalMid = 0;
     let vocalSide = 0;
 
-    for (let b = 0; b < 7; b++) {
-      const i0 = Math.max(1, Math.floor(bounds[b] / binHz));
-      const i1 = Math.min(this.mirMagL.length - 1, Math.ceil(bounds[b + 1] / binHz));
-      let e = 0;
-      for (let i = i0; i <= i1; i++) {
-        const linL = Math.pow(10, Math.max(-100, this.mirMagL[i]) / 10);
-        const linR = Math.pow(10, Math.max(-100, this.mirMagR[i]) / 10);
-        const avg = 0.5 * (linL + linR);
-        e += avg;
-        const hz = i * binHz;
-        if (hz >= 300 && hz <= 3500) {
-          const diff = Math.abs(linL - linR);
-          vocalMid += avg;
-          vocalSide += diff;
-        }
+    bandE.fill(0);
+    let bandIdx = 0;
+    const maxBin = this.mirMagL.length;
+    for (let i = 1; i < maxBin; i++) {
+      const hz = i * binHz;
+      if (hz < bounds[0]) continue;
+      if (hz > bounds[7]) break;
+      while (bandIdx < 6 && hz >= bounds[bandIdx + 1]) {
+        bandIdx++;
       }
-      bandE[b] = e;
-      bandTotal += e;
+      const linL = Math.pow(10, Math.max(-100, this.mirMagL[i]) / 10);
+      const linR = Math.pow(10, Math.max(-100, this.mirMagR[i]) / 10);
+      const avg = 0.5 * (linL + linR);
+      bandE[bandIdx] += avg;
+      bandTotal += avg;
+      if (hz >= 300 && hz <= 3500) {
+        const diff = Math.abs(linL - linR);
+        vocalMid += avg;
+        vocalSide += diff;
+      }
     }
     if (bandTotal <= 1e-9) return;
+
+    // Spectral tilt keeps raw power shares to stay calibrated in dB/octave
+    const rawLow = (bandE[0] + bandE[1] + bandE[2]) / bandTotal;
+    const rawHigh = (bandE[4] + bandE[5] + bandE[6]) / bandTotal;
+    const spectralTilt = clamp(
+      (10 * Math.log10(Math.max(rawHigh, 1e-6)) - 10 * Math.log10(Math.max(rawLow, 1e-6))) / 3.2,
+      -12,
+      6,
+      -4.5
+    );
+
+    // Pink-compensated perceptual RMS band shares
+    let weightedTotal = 0;
     for (let b = 0; b < 7; b++) {
-      ratios[b] = bandE[b] / bandTotal;
+      const w = Math.sqrt(Math.max(0, bandE[b])) * bandWeights[b];
+      ratios[b] = w;
+      weightedTotal += w;
+    }
+    const wNorm = Math.max(weightedTotal, 1e-12);
+    for (let b = 0; b < 7; b++) {
+      ratios[b] /= wNorm;
     }
 
-    // Positive spectral flux across bands -> transient/beat punch
-    let flux = 0;
+    // Positive spectral flux across weighted bands blended with sub-block onset punch
+    let specFlux = 0;
     if (this.hasPrevRatios) {
       for (let b = 0; b < 7; b++) {
         const d = ratios[b] - prevRatios[b];
-        if (d > 0) flux += d;
+        if (d > 0) specFlux += d;
       }
-      flux = clamp(flux * 3.8, 0, 1, 0.25);
+      specFlux = clamp(specFlux * 3.8, 0, 1, 0.25);
     }
     for (let b = 0; b < 7; b++) {
       prevRatios[b] = ratios[b];
     }
     this.hasPrevRatios = true;
+    const flux = clamp(specFlux * 0.65 + onsetPunch * 0.55, 0, 1, 0.25);
 
-    // Spectral tilt estimate (dB/octave across low -> high bands)
-    const lowLog = 10 * Math.log10(Math.max(ratios[0] + ratios[1] + ratios[2], 1e-6));
-    const highLog = 10 * Math.log10(Math.max(ratios[4] + ratios[5] + ratios[6], 1e-6));
-    const spectralTilt = clamp((highLog - lowLog) / 3.2, -12, 6, -4.5);
-
-    const vocalMidRatio = clamp(1.0 - vocalSide / Math.max(vocalMid + vocalSide, 1e-6), 0, 1, 0.55);
+    const panCoherence = clamp(1.0 - vocalSide / Math.max(vocalMid + vocalSide, 1e-6), 0, 1, 0.55);
+    const vocalMidRatio = clamp(panCoherence * (1.0 - stereoWidth * 0.55), 0, 1, 0.55);
 
     this.mirFrames++;
-    const alpha = this.mirFrames <= 24 ? 0.2 : 0.045;
+    const alpha = this.mirFrames <= 20 ? 0.24 : 0.055;
     if (!this.mirSmooth) {
       this.mirSmooth = {
         sub: ratios[0],
@@ -1313,10 +1355,11 @@ export class TerminusAudioDSP {
       s.stereoWidth = s.stereoWidth * keep + stereoWidth * alpha;
     }
 
-    const shouldInitial = this.mirFrames === 18; // ~2.2s initial calibration (skips sparse intro mislabels)
-    const shouldRefine = this.mirFrames === 46;  // ~5.5s refinement as beat/verse settles
-    const shouldMacro = this.mirFrames > 46 && (this.mirFrames - 46) % 80 === 0; // ~every 9.6s gentle macro glide
-    if (shouldInitial || shouldRefine) {
+    const shouldEarly = this.mirFrames === 8;    // fast initial calibration
+    const shouldPrimary = this.mirFrames === 24; // primary calibration as beat settles
+    const shouldRefine = this.mirFrames === 56;  // refined steady-state calibration
+    const shouldMacro = this.mirFrames > 56 && (this.mirFrames - 56) % 70 === 0; // gentle macro glide
+    if (shouldEarly || shouldPrimary || shouldRefine) {
       this.requestAutoProfileSolve(false, false);
     } else if (shouldMacro) {
       this.requestAutoProfileSolve(false, true);

@@ -1886,6 +1886,21 @@ html.is-desktop .window-controls {
   flex-shrink: 0;
 }
 
+.dsp-dot.is-calibrating {
+  animation: dsp-dot-pulse 1.15s ease-in-out infinite;
+}
+
+@keyframes dsp-dot-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.76); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dsp-dot.is-calibrating {
+    animation: none;
+  }
+}
+
 /* Dedicated Sound Settings Studio View */
 .sound-studio {
   display: flex;
@@ -1927,6 +1942,7 @@ html.is-desktop .window-controls {
 
 .auto-mode-pill,
 .auto-arch-badge,
+.auto-conf-badge,
 .auto-output-badge {
   display: inline-flex;
   align-items: center;
@@ -1934,12 +1950,23 @@ html.is-desktop .window-controls {
   padding: 0 10px;
   border-radius: var(--radius-pill);
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 0.8rem;
   font-weight: 700;
   border: 1px solid var(--rule-strong);
   background: var(--bg-ground);
   color: var(--ink-secondary);
   white-space: nowrap;
+}
+
+.auto-conf-badge.is-locked {
+  color: var(--accent-ink);
+  border-color: var(--accent-border);
+  background: var(--accent-tint);
+}
+
+.auto-conf-badge[hidden] {
+  display: none;
 }
 
 .auto-mode-pill.is-active {

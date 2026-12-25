@@ -11,6 +11,8 @@ pub const EQ_FREQUENCIES: [f64; 10] = [
 const TRUE_PEAK_CEILING_DB: f64 = -1.2;
 const TRUE_PEAK_RELEASE_SEC: f64 = 0.180;
 const MIR_FFT_SIZE: usize = 2048;
+const MIR_FLUX_BANDS: usize = 24;
+const MIR_HOP_SEC: f64 = 0.085;
 const SPECTRUM_FFT_SIZE: usize = 1024;
 const SPECTRUM_BANDS: usize = 64;
 const FREQ_MIN_HZ: f64 = 24.0;
@@ -488,7 +490,7 @@ impl TruePeakLimiter64 {
     }
 }
 
-/// Pre-EQ stereo MIR analyzer using 2048-point Hann-windowed FFT every ~120ms.
+/// Pre-EQ stereo MIR analyzer using 2048-point Hann-windowed FFT every ~85ms.
 struct PreEqMirAnalyzer {
     sample_rate: f64,
     hop_samples: usize,
@@ -502,8 +504,13 @@ struct PreEqMirAnalyzer {
     buf_r: Vec<Complex<f64>>,
     mir_frames: u32,
     smooth: Option<MirFeatures>,
-    prev_ratios: [f64; 7],
-    has_prev: bool,
+    fast: Option<MirFeatures>,
+    flux_lo: [usize; MIR_FLUX_BANDS],
+    flux_hi: [usize; MIR_FLUX_BANDS],
+    prev_flux_log: [f64; MIR_FLUX_BANDS],
+    has_prev_flux: bool,
+    drift_frames: u32,
+    frames_since_shift: u32,
 }
 
 impl PreEqMirAnalyzer {
@@ -513,7 +520,20 @@ impl PreEqMirAnalyzer {
         let window: Vec<f64> = (0..MIR_FFT_SIZE)
             .map(|i| 0.5 * (1.0 - (2.0 * PI * i as f64 / (MIR_FFT_SIZE - 1) as f64).cos()))
             .collect();
-        let hop_samples = ((sample_rate * 0.12).round() as usize).max(256);
+        let hop_samples = ((sample_rate * MIR_HOP_SEC).round() as usize).max(256);
+        let bin_hz = sample_rate / MIR_FFT_SIZE as f64;
+        let max_bin = MIR_FFT_SIZE / 2 - 1;
+        let flux_ratio = 16000.0_f64 / 40.0_f64;
+        let mut flux_lo = [0usize; MIR_FLUX_BANDS];
+        let mut flux_hi = [0usize; MIR_FLUX_BANDS];
+        for k in 0..MIR_FLUX_BANDS {
+            let f0 = 40.0 * flux_ratio.powf(k as f64 / MIR_FLUX_BANDS as f64);
+            let f1 = 40.0 * flux_ratio.powf((k + 1) as f64 / MIR_FLUX_BANDS as f64);
+            let b0 = ((f0 / bin_hz).floor() as usize).clamp(1, max_bin);
+            let b1 = ((f1 / bin_hz).ceil() as usize).clamp(b0, max_bin);
+            flux_lo[k] = b0;
+            flux_hi[k] = b1;
+        }
         Self {
             sample_rate,
             hop_samples,
@@ -527,8 +547,13 @@ impl PreEqMirAnalyzer {
             buf_r: vec![Complex::new(0.0, 0.0); MIR_FFT_SIZE],
             mir_frames: 0,
             smooth: None,
-            prev_ratios: [0.0; 7],
-            has_prev: false,
+            fast: None,
+            flux_lo,
+            flux_hi,
+            prev_flux_log: [0.0; MIR_FLUX_BANDS],
+            has_prev_flux: false,
+            drift_frames: 0,
+            frames_since_shift: 0,
         }
     }
 
@@ -539,18 +564,43 @@ impl PreEqMirAnalyzer {
         self.since_hop = 0;
         self.mir_frames = 0;
         self.smooth = None;
-        self.has_prev = false;
+        self.fast = None;
+        self.prev_flux_log = [0.0; MIR_FLUX_BANDS];
+        self.has_prev_flux = false;
+        self.drift_frames = 0;
+        self.frames_since_shift = 0;
     }
 
     fn reset_for_seek(&mut self) {
         self.since_hop = 0;
         self.mir_frames = 0;
         self.smooth = None;
-        self.has_prev = false;
+        self.fast = None;
+        self.prev_flux_log = [0.0; MIR_FLUX_BANDS];
+        self.has_prev_flux = false;
+        self.drift_frames = 0;
+        self.frames_since_shift = 0;
+    }
+
+    fn blend_features(dst: &mut MirFeatures, src: &MirFeatures, alpha: f64, sample_conf: f64) {
+        let keep = 1.0 - alpha;
+        dst.sub = dst.sub * keep + src.sub * alpha;
+        dst.bass = dst.bass * keep + src.bass * alpha;
+        dst.low_mid = dst.low_mid * keep + src.low_mid * alpha;
+        dst.vocal = dst.vocal * keep + src.vocal * alpha;
+        dst.presence = dst.presence * keep + src.presence * alpha;
+        dst.brilliance = dst.brilliance * keep + src.brilliance * alpha;
+        dst.air = dst.air * keep + src.air * alpha;
+        dst.spectral_tilt = dst.spectral_tilt * keep + src.spectral_tilt * alpha;
+        dst.crest_factor = dst.crest_factor * keep + src.crest_factor * alpha;
+        dst.transient_flux = dst.transient_flux * keep + src.transient_flux * alpha;
+        dst.vocal_mid_ratio = dst.vocal_mid_ratio * keep + src.vocal_mid_ratio * alpha;
+        dst.stereo_width = dst.stereo_width * keep + src.stereo_width * alpha;
+        dst.sample_confidence = sample_conf;
     }
 
     #[inline]
-    fn push(&mut self, l: f64, r: f64) -> Option<(u32, MirFeatures)> {
+    fn push(&mut self, l: f64, r: f64) -> Option<(u32, MirFeatures, bool)> {
         self.ring_l[self.write_idx] = l;
         self.ring_r[self.write_idx] = r;
         self.write_idx = (self.write_idx + 1) % MIR_FFT_SIZE;
@@ -562,10 +612,11 @@ impl PreEqMirAnalyzer {
         self.analyze_hop()
     }
 
-    fn analyze_hop(&mut self) -> Option<(u32, MirFeatures)> {
+    fn analyze_hop(&mut self) -> Option<(u32, MirFeatures, bool)> {
         let mut sum_sq_m = 0.0_f64;
         let mut sum_sq_s = 0.0_f64;
         let mut total_sq = 0.0_f64;
+        let mut sub_sq = [0.0_f64; 4];
         let mut peak = 0.0_f64;
 
         let win_norm = 2.0 / MIR_FFT_SIZE as f64;
@@ -575,9 +626,11 @@ impl PreEqMirAnalyzer {
             let r = self.ring_r[idx];
             let m = 0.5 * (l + r);
             let s = 0.5 * (l - r);
+            let sq = 0.5 * (l * l + r * r);
             sum_sq_m += m * m;
             sum_sq_s += s * s;
-            total_sq += 0.5 * (l * l + r * r);
+            total_sq += sq;
+            sub_sq[i / 512] += sq;
             let a = l.abs().max(r.abs());
             if a > peak {
                 peak = a;
@@ -592,6 +645,18 @@ impl PreEqMirAnalyzer {
             return None;
         }
 
+        let mut onset_raw = 0.0_f64;
+        let mut prev_sub_rms = (sub_sq[0] / 512.0).sqrt();
+        for &sq in &sub_sq[1..] {
+            let cur_sub_rms = (sq / 512.0).sqrt();
+            let diff = (cur_sub_rms - prev_sub_rms).max(0.0) / rms.max(1e-6);
+            if diff > onset_raw {
+                onset_raw = diff;
+            }
+            prev_sub_rms = cur_sub_rms;
+        }
+        let onset_punch = clamp_f64(onset_raw * 0.72, 0.0, 1.0);
+
         let crest_db = clamp_f64(20.0 * (peak / rms.max(1e-6)).log10(), 0.0, 24.0);
         let stereo_width = clamp_f64(sum_sq_s / (sum_sq_m + sum_sq_s).max(1e-7) * 2.2, 0.0, 1.0);
 
@@ -600,107 +665,153 @@ impl PreEqMirAnalyzer {
 
         let bin_hz = self.sample_rate / MIR_FFT_SIZE as f64;
         let bounds = [20.0, 60.0, 180.0, 450.0, 2000.0, 5000.0, 10000.0, 18000.0];
+        const BAND_WEIGHTS: [f64; 7] = [0.68, 0.80, 0.92, 1.15, 1.35, 1.65, 2.05];
+        let win_norm_sq = win_norm * win_norm;
         let mut band_e = [0.0_f64; 7];
         let mut band_total = 0.0_f64;
         let mut vocal_mid = 0.0_f64;
         let mut vocal_side = 0.0_f64;
         let half = MIR_FFT_SIZE / 2;
 
-        for b in 0..7 {
-            let i0 = ((bounds[b] / bin_hz).floor() as usize).max(1);
-            let i1 = ((bounds[b + 1] / bin_hz).ceil() as usize).min(half - 1);
-            let mut e = 0.0_f64;
-            for i in i0..=i1 {
-                let mag_l = self.buf_l[i].norm() * win_norm;
-                let mag_r = self.buf_r[i].norm() * win_norm;
-                let p_l = mag_l * mag_l;
-                let p_r = mag_r * mag_r;
-                let avg = 0.5 * (p_l + p_r);
-                e += avg;
-                let hz = i as f64 * bin_hz;
-                if (300.0..=3500.0).contains(&hz) {
-                    vocal_mid += avg;
-                    vocal_side += (p_l - p_r).abs();
-                }
+        let mut band_idx = 0usize;
+        for i in 1..half {
+            let hz = i as f64 * bin_hz;
+            if hz < bounds[0] {
+                continue;
             }
-            band_e[b] = e;
-            band_total += e;
+            if hz > bounds[7] {
+                break;
+            }
+            while band_idx < 6 && hz >= bounds[band_idx + 1] {
+                band_idx += 1;
+            }
+            let p_l = self.buf_l[i].norm_sqr() * win_norm_sq;
+            let p_r = self.buf_r[i].norm_sqr() * win_norm_sq;
+            let avg = 0.5 * (p_l + p_r);
+            band_e[band_idx] += avg;
+            band_total += avg;
+            if (300.0..=3500.0).contains(&hz) {
+                let mid_c = (self.buf_l[i] + self.buf_r[i]) * 0.5;
+                let side_c = (self.buf_l[i] - self.buf_r[i]) * 0.5;
+                vocal_mid += mid_c.norm_sqr();
+                vocal_side += side_c.norm_sqr();
+            }
         }
 
         if band_total <= 1e-12 {
             return None;
         }
 
-        let mut ratios = [0.0_f64; 7];
-        for b in 0..7 {
-            ratios[b] = band_e[b] / band_total;
-        }
-
-        let mut flux = 0.0_f64;
-        if self.has_prev {
-            for b in 0..7 {
-                let d = ratios[b] - self.prev_ratios[b];
-                if d > 0.0 {
-                    flux += d;
-                }
-            }
-            flux = clamp_f64(flux * 3.8, 0.0, 1.0);
-        }
-        self.prev_ratios = ratios;
-        self.has_prev = true;
-
-        let low_log = 10.0 * (ratios[0] + ratios[1] + ratios[2]).max(1e-6).log10();
-        let high_log = 10.0 * (ratios[4] + ratios[5] + ratios[6]).max(1e-6).log10();
-        let spectral_tilt = clamp_f64((high_log - low_log) / 3.2, -12.0, 6.0);
-        let vocal_mid_ratio = clamp_f64(
-            1.0 - vocal_side / (vocal_mid + vocal_side).max(1e-6),
-            0.0,
-            1.0,
+        // Physical spectral tilt uses raw power shares to keep dB/octave calibration intact.
+        let raw_low = (band_e[0] + band_e[1] + band_e[2]) / band_total;
+        let raw_high = (band_e[4] + band_e[5] + band_e[6]) / band_total;
+        let spectral_tilt = clamp_f64(
+            (10.0 * raw_high.max(1e-6).log10() - 10.0 * raw_low.max(1e-6).log10()) / 3.2,
+            -12.0,
+            6.0,
         );
 
-        self.mir_frames += 1;
-        let alpha = if self.mir_frames <= 24 { 0.2 } else { 0.045 };
-        let keep = 1.0 - alpha;
+        // Pink-compensated perceptual RMS band shares prevent sub/bass power from starving mids/air.
+        let mut weighted = [0.0_f64; 7];
+        let mut weighted_total = 0.0_f64;
+        for b in 0..7 {
+            weighted[b] = band_e[b].sqrt() * BAND_WEIGHTS[b];
+            weighted_total += weighted[b];
+        }
+        let mut ratios = [0.0_f64; 7];
+        for b in 0..7 {
+            ratios[b] = weighted[b] / weighted_total.max(1e-12);
+        }
 
+        // Perceptual 24-band log-magnitude spectral flux combined with sub-block onset punch.
+        let rms_sq = (rms * rms).max(1e-10);
+        let mut pos_flux_sum = 0.0_f64;
+        for k in 0..MIR_FLUX_BANDS {
+            let mut band_pwr = 0.0_f64;
+            for i in self.flux_lo[k]..=self.flux_hi[k] {
+                let p_l = self.buf_l[i].norm_sqr() * win_norm_sq;
+                let p_r = self.buf_r[i].norm_sqr() * win_norm_sq;
+                band_pwr += 0.5 * (p_l + p_r);
+            }
+            let amp = (band_pwr / rms_sq).sqrt();
+            let log_a = (1.0 + 12.0 * amp).ln();
+            if self.has_prev_flux {
+                let diff = log_a - self.prev_flux_log[k];
+                if diff > 0.0 {
+                    pos_flux_sum += diff;
+                }
+            }
+            self.prev_flux_log[k] = log_a;
+        }
+        let spec_flux = if self.has_prev_flux {
+            clamp_f64(pos_flux_sum / 5.5, 0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.has_prev_flux = true;
+        let flux = clamp_f64(spec_flux * 0.65 + onset_punch * 0.55, 0.0, 1.0);
+
+        let vocal_mid_ratio = clamp_f64(vocal_mid / (vocal_mid + vocal_side).max(1e-12), 0.0, 1.0);
+
+        self.mir_frames += 1;
+        self.frames_since_shift = self.frames_since_shift.saturating_add(1);
+        let sample_conf = clamp_f64(self.mir_frames as f64 / 28.0, 0.25, 0.98);
+        let alpha = if self.mir_frames <= 20 { 0.24 } else { 0.055 };
+
+        let inst = MirFeatures {
+            sub: ratios[0],
+            bass: ratios[1],
+            low_mid: ratios[2],
+            vocal: ratios[3],
+            presence: ratios[4],
+            brilliance: ratios[5],
+            air: ratios[6],
+            spectral_tilt,
+            crest_factor: crest_db,
+            transient_flux: flux,
+            vocal_mid_ratio,
+            stereo_width,
+            sample_confidence: sample_conf,
+        };
+
+        match &mut self.fast {
+            None => self.fast = Some(inst.clone()),
+            Some(f) => Self::blend_features(f, &inst, 0.22, sample_conf),
+        }
+
+        let mut section_shift = false;
         let updated = match &mut self.smooth {
             None => {
-                let init = MirFeatures {
-                    sub: ratios[0],
-                    bass: ratios[1],
-                    low_mid: ratios[2],
-                    vocal: ratios[3],
-                    presence: ratios[4],
-                    brilliance: ratios[5],
-                    air: ratios[6],
-                    spectral_tilt,
-                    crest_factor: crest_db,
-                    transient_flux: flux,
-                    vocal_mid_ratio,
-                    stereo_width,
-                    sample_confidence: clamp_f64(self.mir_frames as f64 / 30.0, 0.25, 0.98),
-                };
-                self.smooth = Some(init.clone());
-                init
+                self.smooth = Some(inst.clone());
+                inst
             }
             Some(s) => {
-                s.sub = s.sub * keep + ratios[0] * alpha;
-                s.bass = s.bass * keep + ratios[1] * alpha;
-                s.low_mid = s.low_mid * keep + ratios[2] * alpha;
-                s.vocal = s.vocal * keep + ratios[3] * alpha;
-                s.presence = s.presence * keep + ratios[4] * alpha;
-                s.brilliance = s.brilliance * keep + ratios[5] * alpha;
-                s.air = s.air * keep + ratios[6] * alpha;
-                s.spectral_tilt = s.spectral_tilt * keep + spectral_tilt * alpha;
-                s.crest_factor = s.crest_factor * keep + crest_db * alpha;
-                s.transient_flux = s.transient_flux * keep + flux * alpha;
-                s.vocal_mid_ratio = s.vocal_mid_ratio * keep + vocal_mid_ratio * alpha;
-                s.stereo_width = s.stereo_width * keep + stereo_width * alpha;
-                s.sample_confidence = clamp_f64(self.mir_frames as f64 / 30.0, 0.25, 0.98);
+                Self::blend_features(s, &inst, alpha, sample_conf);
+                if self.mir_frames > 24 {
+                    if let Some(f) = &self.fast {
+                        let drift = ((f.sub + f.bass) - (s.sub + s.bass)).abs()
+                            + (f.vocal - s.vocal).abs()
+                            + (f.presence + f.brilliance - (s.presence + s.brilliance)).abs() * 0.8
+                            + (f.transient_flux - s.transient_flux).abs() * 0.75
+                            + (f.crest_factor - s.crest_factor).abs() / 18.0;
+                        if drift > 0.24 {
+                            self.drift_frames = self.drift_frames.saturating_add(1);
+                        } else {
+                            self.drift_frames = self.drift_frames.saturating_sub(1);
+                        }
+                        if self.drift_frames >= 8 && self.frames_since_shift >= 45 {
+                            Self::blend_features(s, f, 0.48, sample_conf);
+                            self.drift_frames = 0;
+                            self.frames_since_shift = 0;
+                            section_shift = true;
+                        }
+                    }
+                }
                 s.clone()
             }
         };
 
-        Some((self.mir_frames, updated))
+        Some((self.mir_frames, updated, section_shift))
     }
 }
 
@@ -975,6 +1086,7 @@ pub struct RustAudioDsp {
     master_muted: bool,
 
     active_auto_profile: Option<AutoDspProfile>,
+    pending_archetype: Option<(String, u8)>,
     last_mir_features: Option<MirFeatures>,
     last_auto_headroom_db: f64,
 
@@ -1062,6 +1174,7 @@ impl RustAudioDsp {
             master_volume: 0.85,
             master_muted: false,
             active_auto_profile: None,
+            pending_archetype: None,
             last_mir_features: None,
             last_auto_headroom_db: 0.0,
             eq_params: [SmoothedParam::new(0.0, sr, 0.03); 10],
@@ -1140,7 +1253,7 @@ impl RustAudioDsp {
         }
         self.detected_form_factor = form_factor.to_string();
         if self.config.spatial_mode == "auto" && self.config.output_mode == "auto" {
-            self.resolve_auto_profile(false, false);
+            self.resolve_auto_profile(false, false, false);
         }
     }
 
@@ -1149,6 +1262,7 @@ impl RustAudioDsp {
         self.artist_name = artist;
         self.loudness_db = loudness_db.filter(|v| v.is_finite());
         self.active_auto_profile = None;
+        self.pending_archetype = None;
         self.last_mir_features = None;
         self.mir.reset_track();
         self.spectrum.reset();
@@ -1166,6 +1280,7 @@ impl RustAudioDsp {
         self.track_title = title;
         self.artist_name = artist;
         self.loudness_db = loudness_db.filter(|v| v.is_finite());
+        self.pending_archetype = None;
         self.last_mir_features = None;
         self.mir.reset_track();
         // Keep limiter, room reverb tail, spectrum, and active profile intact so the handoff is pop-free.
@@ -1178,7 +1293,7 @@ impl RustAudioDsp {
         }
         self.loudness_db = Some(loudness_db);
         if self.config.spatial_mode == "auto" && self.last_mir_features.is_some() {
-            self.resolve_auto_profile(false, false);
+            self.resolve_auto_profile(false, false, false);
         } else {
             self.apply_targets(false, 0.65);
         }
@@ -1196,8 +1311,11 @@ impl RustAudioDsp {
             || next.auto_intensity != self.config.auto_intensity
             || next.output_mode != self.config.output_mode;
         self.config = next;
-        if mode_changed && self.config.spatial_mode == "auto" {
-            self.resolve_auto_profile(false, true);
+        if mode_changed {
+            self.pending_archetype = None;
+            if self.config.spatial_mode == "auto" {
+                self.resolve_auto_profile(false, true, false);
+            }
         }
         self.apply_targets(false, 0.03);
     }
@@ -1280,7 +1398,12 @@ impl RustAudioDsp {
             .set_target(2.1 * curve, self.sample_rate, tau);
     }
 
-    fn resolve_auto_profile(&mut self, macro_glide: bool, allow_default_features: bool) {
+    fn resolve_auto_profile(
+        &mut self,
+        macro_glide: bool,
+        allow_default_features: bool,
+        is_section_shift: bool,
+    ) {
         if self.config.spatial_mode != "auto" {
             return;
         }
@@ -1315,15 +1438,42 @@ impl RustAudioDsp {
         let solved = compute_auto_dsp_profile(&req, &self.detected_form_factor);
         let next = if macro_glide {
             if let Some(ref prev) = self.active_auto_profile {
-                blend_auto_profile(prev, &solved, 0.35)
+                let alpha = if is_section_shift { 0.55 } else { 0.35 };
+                let mut blended = blend_auto_profile(prev, &solved, alpha);
+                if solved.archetype != prev.archetype && !is_section_shift {
+                    let count = match &self.pending_archetype {
+                        Some((id, c)) if id == &solved.archetype => c.saturating_add(1),
+                        _ => 1,
+                    };
+                    if count >= 2 {
+                        self.pending_archetype = None;
+                    } else {
+                        self.pending_archetype = Some((solved.archetype.clone(), count));
+                        blended.archetype = prev.archetype.clone();
+                        blended.label = prev.label.clone();
+                        blended.short_label = prev.short_label.clone();
+                    }
+                } else {
+                    self.pending_archetype = None;
+                }
+                blended
             } else {
+                self.pending_archetype = None;
                 solved
             }
         } else {
+            self.pending_archetype = None;
             solved
         };
         self.active_auto_profile = Some(next);
-        self.apply_targets(false, if macro_glide { 1.6 } else { 0.95 });
+        let morph_tau = if is_section_shift {
+            1.35
+        } else if macro_glide {
+            1.6
+        } else {
+            0.90
+        };
+        self.apply_targets(false, morph_tau);
     }
 
     fn apply_targets(&mut self, immediate: bool, morph_tau: f64) {
@@ -1479,15 +1629,18 @@ impl RustAudioDsp {
 
             // 1. Pre-EQ raw stereo MIR tap (zero feedback loop)
             if is_auto && !bypassed {
-                if let Some((frame_num, features)) = self.mir.push(raw_l, raw_r) {
+                if let Some((frame_num, features, section_shift)) = self.mir.push(raw_l, raw_r) {
                     self.last_mir_features = Some(features);
-                    let initial = frame_num == 18;
-                    let refine = frame_num == 46;
-                    let macro_step = frame_num > 46 && (frame_num - 46) % 80 == 0;
-                    if initial || refine {
-                        self.resolve_auto_profile(false, false);
+                    let early = frame_num == 8;
+                    let primary = frame_num == 24;
+                    let refine = frame_num == 56;
+                    let macro_step = frame_num > 56 && (frame_num - 56) % 70 == 0;
+                    if early || primary || refine {
+                        self.resolve_auto_profile(false, false, false);
+                    } else if section_shift {
+                        self.resolve_auto_profile(true, false, true);
                     } else if macro_step {
-                        self.resolve_auto_profile(true, false);
+                        self.resolve_auto_profile(true, false, false);
                     }
                 }
             }
@@ -1598,7 +1751,7 @@ impl RustAudioDsp {
 
 #[cfg(test)]
 mod tests {
-    use super::{db_to_lin, RustAudioDsp, TRUE_PEAK_CEILING_DB};
+    use super::{db_to_lin, PreEqMirAnalyzer, RustAudioDsp, TRUE_PEAK_CEILING_DB};
     use crate::models::EngineDspConfig;
     use std::f64::consts::PI;
 
@@ -1702,5 +1855,133 @@ mod tests {
 
         assert!(p_sub.signature.bass > p_vox.signature.bass + 0.3);
         assert!(p_vox.signature.vocal > p_sub.signature.vocal + 0.3);
+    }
+
+    #[test]
+    fn complex_mid_side_rejects_wide_antiphase_synth_as_vocal() {
+        let sr = 48000.0;
+        let frames = (sr * 1.5) as usize;
+        let mut mir_center = PreEqMirAnalyzer::new(sr);
+        let mut mir_anti = PreEqMirAnalyzer::new(sr);
+        let mut last_center = None;
+        let mut last_anti = None;
+
+        for i in 0..frames {
+            let t = i as f64 / sr;
+            let s = (2.0 * PI * 1000.0 * t).sin() * 0.45;
+            if let Some((_, f, _)) = mir_center.push(s, s) {
+                last_center = Some(f);
+            }
+            if let Some((_, f, _)) = mir_anti.push(s, -s) {
+                last_anti = Some(f);
+            }
+        }
+
+        let fc = last_center.expect("center features");
+        let fa = last_anti.expect("anti-phase features");
+        assert!(fc.vocal_mid_ratio > 0.95, "center ratio={}", fc.vocal_mid_ratio);
+        assert!(fa.vocal_mid_ratio < 0.05, "anti-phase ratio={}", fa.vocal_mid_ratio);
+    }
+
+    #[test]
+    fn perceptual_band_weighting_preserves_realistic_pink_music_balance() {
+        let sr = 48000.0;
+        let frames = (sr * 2.0) as usize;
+        let mut mir = PreEqMirAnalyzer::new(sr);
+        let mut last = None;
+
+        // Equal-per-octave harmonic stack approximating ~ -3 dB/oct pink music spectrum
+        let freqs = [45.0, 95.0, 260.0, 900.0, 3100.0, 7200.0, 12500.0];
+        let amps = [0.42, 0.30, 0.21, 0.14, 0.10, 0.07, 0.05];
+        for i in 0..frames {
+            let t = i as f64 / sr;
+            let mut s = 0.0_f64;
+            for (f, a) in freqs.iter().zip(amps.iter()) {
+                s += (2.0 * PI * f * t).sin() * a;
+            }
+            if let Some((_, feat, _)) = mir.push(s * 0.6, s * 0.6) {
+                last = Some(feat);
+            }
+        }
+
+        let f = last.expect("pink features");
+        assert!(f.sub + f.bass < 0.55, "low bands dominated: sub={} bass={}", f.sub, f.bass);
+        assert!(f.vocal > 0.12, "vocal starved: {}", f.vocal);
+        assert!(f.presence > 0.08, "presence starved: {}", f.presence);
+        assert!(f.brilliance + f.air > 0.10, "air starved: {}", f.brilliance + f.air);
+    }
+
+    #[test]
+    fn onset_flux_distinguishes_percussive_transients_from_steady_drone() {
+        let sr = 48000.0;
+        let frames = (sr * 2.5) as usize;
+        let mut mir_drone = PreEqMirAnalyzer::new(sr);
+        let mut mir_perc = PreEqMirAnalyzer::new(sr);
+        let mut last_drone = None;
+        let mut last_perc = None;
+        let beat = (sr * 0.25) as usize;
+
+        for i in 0..frames {
+            let t = i as f64 / sr;
+            let drone = (2.0 * PI * 110.0 * t).sin() * 0.35 + (2.0 * PI * 440.0 * t).sin() * 0.15;
+            let pos = (i % beat) as f64 / sr;
+            let env = (-pos * 34.0).exp();
+            let perc = ((2.0 * PI * (55.0 + 180.0 * (-pos * 60.0).exp()) * t).sin() * 0.65
+                + (2.0 * PI * 2800.0 * t).sin() * 0.25)
+                * env;
+            if let Some((_, f, _)) = mir_drone.push(drone, drone) {
+                last_drone = Some(f);
+            }
+            if let Some((_, f, _)) = mir_perc.push(perc, perc) {
+                last_perc = Some(f);
+            }
+        }
+
+        let fd = last_drone.expect("drone features");
+        let fp = last_perc.expect("percussive features");
+        assert!(
+            fp.transient_flux > fd.transient_flux + 0.22,
+            "perc={} drone={}",
+            fp.transient_flux,
+            fd.transient_flux
+        );
+    }
+
+    #[test]
+    fn section_change_drift_adapts_quickly_from_calm_intro_to_heavy_drop() {
+        let sr = 48000.0;
+        let mut mir = PreEqMirAnalyzer::new(sr);
+        let intro_frames = (sr * 4.5) as usize;
+        let drop_frames = (sr * 3.5) as usize;
+        let mut saw_shift = false;
+        let mut shift_sec = None;
+        let beat = (sr * 0.20) as usize;
+
+        for i in 0..intro_frames {
+            let t = i as f64 / sr;
+            let s = (2.0 * PI * 980.0 * t).sin() * 0.24;
+            let _ = mir.push(s, s);
+        }
+
+        for i in 0..drop_frames {
+            let t = (intro_frames + i) as f64 / sr;
+            let pos = (i % beat) as f64 / sr;
+            let env = 0.45 + 0.55 * (-pos * 28.0).exp();
+            let l = ((2.0 * PI * 52.0 * t).sin() * 0.58 + (2.0 * PI * 90.0 * t).sin() * 0.32) * env;
+            let r = l * 0.96;
+            if let Some((_, _, shifted)) = mir.push(l, r) {
+                if shifted && !saw_shift {
+                    saw_shift = true;
+                    shift_sec = Some(i as f64 / sr);
+                }
+            }
+        }
+
+        assert!(saw_shift, "expected section_shift to trigger on heavy drop");
+        assert!(
+            shift_sec.unwrap_or(99.0) <= 3.0,
+            "section shift took too long: {:?}s",
+            shift_sec
+        );
     }
 }

@@ -38,21 +38,26 @@ fn describe_acoustic_character(
     dynamics: f64,
     energy: f64,
     density: f64,
+    brightness: f64,
     darkness: f64,
 ) -> (&'static str, &'static str, &'static str) {
     if sub_bass >= 0.54 && energy >= 0.50 {
         ("high_energy_sub", "High-Energy · Deep Sub", "DEEP ENERGY")
-    } else if vocal_focus >= 0.66 && dynamics >= 0.46 {
+    } else if sub_bass >= 0.54 && vocal_focus < 0.64 {
+        ("sub_groove", "Deep Sub · Smooth Groove", "SUB GROOVE")
+    } else if vocal_focus >= 0.64 && dynamics >= 0.46 {
         ("vocal_cinematic", "Vocal · Cinematic", "VOCAL OPEN")
-    } else if vocal_focus >= 0.66 {
+    } else if vocal_focus >= 0.64 {
         ("vocal_forward", "Vocal · Crisp Focus", "VOCAL FOCUS")
-    } else if energy >= 0.56 && density >= 0.50 {
+    } else if energy >= 0.54 && density >= 0.48 {
         ("dense_drive", "Dense · Open Drive", "OPEN DRIVE")
-    } else if energy >= 0.52 {
+    } else if energy >= 0.50 {
         ("punchy_wide", "Punchy · Wide Stage", "WIDE PUNCH")
-    } else if dynamics >= 0.58 {
+    } else if brightness >= 0.58 && dynamics >= 0.38 {
+        ("bright_crisp", "Bright · Crisp Air", "CRISP AIR")
+    } else if dynamics >= 0.56 {
         ("dynamic_open", "Dynamic · Airy", "DYNAMIC AIR")
-    } else if darkness >= 0.50 {
+    } else if darkness >= 0.48 {
         ("warm_lush", "Warm · Lush Depth", "WARM LUSH")
     } else {
         ("balanced_open", "Balanced · Open Stage", "OPEN STAGE")
@@ -94,8 +99,15 @@ pub fn compute_auto_dsp_profile(
     let brightness = clamp((brilliance + air * 1.4) * 3.5, 0.0, 1.0);
     let density = clamp((low_mid + vocal * 0.65 + presence * 0.75) * 1.05, 0.0, 1.0);
 
-    let (arch_id, label, short_label) =
-        describe_acoustic_character(sub_bass, vocal_focus, dynamics, energy, density, darkness);
+    let (arch_id, label, short_label) = describe_acoustic_character(
+        sub_bass,
+        vocal_focus,
+        dynamics,
+        energy,
+        density,
+        brightness,
+        darkness,
+    );
 
     // 10-band continuous EQ: [32, 64, 125, 250, 500, 1k, 2k, 4k, 8k, 16k]
     let mut eq = [
@@ -206,7 +218,14 @@ pub fn compute_auto_dsp_profile(
     // Zero artificial internal attenuation: 32-bit float graph + output True-Peak Limiter handle peaks.
     let headroom_db = 0.0;
 
-    let confidence = clamp(sample_conf * 0.85 + 0.12, 0.20, 0.99);
+    let max_axis = sub_bass
+        .max(vocal_focus)
+        .max(energy)
+        .max(dynamics)
+        .max(brightness)
+        .max(darkness);
+    let distinctness = clamp((max_axis - 0.38) / 0.42, 0.0, 1.0);
+    let confidence = clamp(sample_conf * (0.72 + 0.26 * distinctness) + 0.08, 0.22, 0.99);
     let signature = TrackSignature {
         bass: round2(sub_bass),
         vocal: round2(vocal_focus),
@@ -395,5 +414,64 @@ mod tests {
         assert!((p_quiet.loudness_gain_db - 2.5).abs() < 0.02);
         assert_eq!(p_hot.headroom_db, 0.0);
         assert_eq!(p_quiet.headroom_db, 0.0);
+    }
+
+    #[test]
+    fn classifies_sub_groove_and_bright_crisp_characters() {
+        let sub_groove = base_req(MirFeatures {
+            sub: 0.30,
+            bass: 0.24,
+            low_mid: 0.15,
+            vocal: 0.15,
+            presence: 0.08,
+            brilliance: 0.05,
+            air: 0.03,
+            spectral_tilt: -5.2,
+            crest_factor: 11.5,
+            transient_flux: 0.28,
+            vocal_mid_ratio: 0.40,
+            stereo_width: 0.42,
+            sample_confidence: 0.9,
+        });
+        let p_sub = compute_auto_dsp_profile(&sub_groove, "headphones");
+        assert_eq!(p_sub.archetype, "sub_groove");
+        assert_eq!(p_sub.short_label, "SUB GROOVE");
+
+        let bright_crisp = base_req(MirFeatures {
+            sub: 0.09,
+            bass: 0.12,
+            low_mid: 0.14,
+            vocal: 0.21,
+            presence: 0.18,
+            brilliance: 0.16,
+            air: 0.10,
+            spectral_tilt: -1.8,
+            crest_factor: 11.0,
+            transient_flux: 0.30,
+            vocal_mid_ratio: 0.45,
+            stereo_width: 0.48,
+            sample_confidence: 0.9,
+        });
+        let p_bright = compute_auto_dsp_profile(&bright_crisp, "speakers");
+        assert_eq!(p_bright.archetype, "bright_crisp");
+        assert_eq!(p_bright.short_label, "CRISP AIR");
+
+        let neutral = base_req(MirFeatures {
+            sub: 0.12,
+            bass: 0.14,
+            low_mid: 0.18,
+            vocal: 0.20,
+            presence: 0.14,
+            brilliance: 0.07,
+            air: 0.03,
+            spectral_tilt: -3.2,
+            crest_factor: 10.2,
+            transient_flux: 0.25,
+            vocal_mid_ratio: 0.42,
+            stereo_width: 0.38,
+            sample_confidence: 0.9,
+        });
+        let p_neutral = compute_auto_dsp_profile(&neutral, "speakers");
+        assert!(p_sub.confidence > p_neutral.confidence);
     }
 }
