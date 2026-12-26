@@ -35,16 +35,38 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
+      - name: Build Windows Setup Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue)?.Source
+          if (-not $iscc) {
+            $candidate = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $candidate) { $iscc = $candidate }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup compiler ISCC.exe not found" }
+          $ref = "${{ github.ref_name }}"
+          $ver = if ($ref -match '^v(\d+\.\d+\.\d+.*)$') { $Matches[1] } else { "1.0.0" }
+          Write-Host "Building TerminusM-Setup-x64.exe (version $ver) with $iscc"
+          & $iscc "/DAppVersion=$ver" "installer\TerminusM.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          Copy-Item "dist\TerminusM-Setup-x64.exe" "TerminusM-Setup-x64.exe" -Force
+
       - name: Package binary & SHA256SUMS.txt
         shell: pwsh
         run: |
-          $assetName = "terminus-m-windows-x64.exe"
-          Copy-Item "target/release/terminus-m.exe" $assetName -Force
-          $hash = (Get-FileHash -Path $assetName -Algorithm SHA256).Hash.ToLower()
-          "$hash  $assetName" | Set-Content -Path "SHA256SUMS.txt" -NoNewline -Encoding ascii
+          $portable = "terminus-m-windows-x64.exe"
+          $setup = "TerminusM-Setup-x64.exe"
+          Copy-Item "target/release/terminus-m.exe" $portable -Force
+          $hashPortable = (Get-FileHash -Path $portable -Algorithm SHA256).Hash.ToLower()
+          $hashSetup = (Get-FileHash -Path $setup -Algorithm SHA256).Hash.ToLower()
+          @("$hashSetup  $setup", "$hashPortable  $portable") -join "`n" | Set-Content -Path "SHA256SUMS.txt" -Encoding ascii
           $isPre = if ("${{ github.ref_name }}" -match "-") { "true" } else { "false" }
           "IS_PRERELEASE=$isPre" >> $env:GITHUB_ENV
-          Write-Host "Packaged $assetName ($hash), prerelease=$isPre"
+          Write-Host "Packaged $setup ($hashSetup) & $portable ($hashPortable), prerelease=$isPre"
 
       - name: Extract release notes from CHANGELOG.md
         id: notes
@@ -67,6 +89,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
+            TerminusM-Setup-x64.exe
             terminus-m-windows-x64.exe
             SHA256SUMS.txt
           body_path: release_notes.md

@@ -392,7 +392,11 @@ fn extract_github_assets(json: &serde_json::Value) -> ExtractedReleaseAssets {
                 .get("url")
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
-        } else if lower.ends_with(".exe") && fallback_exe.is_none() {
+        } else if lower.ends_with(".exe")
+            && !lower.contains("setup")
+            && !lower.contains("installer")
+            && fallback_exe.is_none()
+        {
             fallback_exe = Some(asset);
         }
     }
@@ -1196,5 +1200,55 @@ mod tests {
         assert_eq!(std::fs::read(&backup).unwrap(), b"old-binary");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_github_assets_prefers_portable_binary_over_setup_installer() {
+        use super::extract_github_assets;
+        let json = serde_json::json!({
+            "assets": [
+                {
+                    "name": "TerminusM-Setup-x64.exe",
+                    "browser_download_url": "https://example.com/TerminusM-Setup-x64.exe",
+                    "url": "https://api.example.com/assets/1",
+                    "size": 9000000
+                },
+                {
+                    "name": "terminus-m-windows-x64.exe",
+                    "browser_download_url": "https://example.com/terminus-m-windows-x64.exe",
+                    "url": "https://api.example.com/assets/2",
+                    "size": 11000000
+                },
+                {
+                    "name": "SHA256SUMS.txt",
+                    "browser_download_url": "https://example.com/SHA256SUMS.txt",
+                    "url": "https://api.example.com/assets/3",
+                    "size": 180
+                }
+            ]
+        });
+        let extracted = extract_github_assets(&json);
+        assert_eq!(extracted.asset_name.as_deref(), Some("terminus-m-windows-x64.exe"));
+        assert_eq!(
+            extracted.asset_url.as_deref(),
+            Some("https://example.com/terminus-m-windows-x64.exe")
+        );
+        assert_eq!(
+            extracted.checksum_url.as_deref(),
+            Some("https://example.com/SHA256SUMS.txt")
+        );
+
+        let setup_only = serde_json::json!({
+            "assets": [
+                {
+                    "name": "TerminusM-Setup-x64.exe",
+                    "browser_download_url": "https://example.com/TerminusM-Setup-x64.exe",
+                    "url": "https://api.example.com/assets/1",
+                    "size": 9000000
+                }
+            ]
+        });
+        let extracted_setup_only = extract_github_assets(&setup_only);
+        assert_eq!(extracted_setup_only.asset_name, None);
     }
 }

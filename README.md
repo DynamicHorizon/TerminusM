@@ -22,7 +22,7 @@
 | `Ctrl+K` or `/` | Focus search |
 | `Q` | Toggle Now Playing side panel |
 | `F` | Toggle Full Stage overlay |
-| `S` | Open Audio & DSP Settings |
+| `S` | Open Sound Settings |
 | `L` | Like / Unlike current track |
 | `Esc` | Close Full Stage |
 | `Ctrl+Alt+0` | Reset to default Obsidian Amber theme |
@@ -31,6 +31,11 @@
 - **Free & open-source** under [Apache-2.0](LICENSE) — no subscriptions, ads, or hidden fees.
 - **Zero telemetry / zero relay servers** — all tokens, cache, offline audio, and themes stay strictly inside `%LOCALAPPDATA%\TerminusM\`.
 - Built-in **Clear Audio Cache** and **Reset All Local Data** controls in **Settings → Updates & About**.
+
+## Download & Install
+Download from [GitHub Releases](https://github.com/DynamicHorizon/TerminusM/releases):
+- **`TerminusM-Setup-x64.exe`** *(recommended)* — Windows setup wizard lets you choose an install folder (defaults to `%LOCALAPPDATA%\Programs\TerminusM`, no admin prompt required), add Desktop / Start Menu shortcuts, and uninstall cleanly via Windows Settings.
+- **`terminus-m-windows-x64.exe`** *(portable)* — Run directly without installation. Used automatically by the built-in 1-click Auto-Updater.
 
 ## Build & Verify
 ```powershell
@@ -47,7 +52,7 @@ $env:TERMINUSM_GH_TOKEN = gh auth token
 Once the repository is public, no token is required.
 
 ## Publishing a Release
-Push a semver tag to trigger [`.github/workflows/release.yml`](.github/workflows/release.yml), which runs Clippy, unit tests, builds `terminus-m-windows-x64.exe`, generates `SHA256SUMS.txt`, and extracts release notes from [`CHANGELOG.md`](CHANGELOG.md):
+Push a semver tag to trigger [`.github/workflows/release.yml`](.github/workflows/release.yml), which runs Clippy, unit tests, builds `TerminusM-Setup-x64.exe` (Inno Setup installer) and `terminus-m-windows-x64.exe` (portable binary), generates `SHA256SUMS.txt` for both, and extracts release notes from [`CHANGELOG.md`](CHANGELOG.md):
 ```powershell
 git tag -a v1.0.1 -m "TerminusM v1.0.1"
 git push origin v1.0.1

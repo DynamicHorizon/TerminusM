@@ -1,5 +1,7 @@
-# Rust build artifacts
+# Rust build & installer artifacts
 /target/
+/dist/
+TerminusM-Setup-x64.exe
 
 # Local SQLite databases & app data
 *.db

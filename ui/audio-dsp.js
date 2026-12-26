@@ -7,26 +7,26 @@ export const EQ_FREQUENCIES = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16
 export const EQ_LABELS = ["32", "64", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
 
 export const AUTO_INTENSITIES = [
-  { id: "natural", label: "Natural", desc: "Subtle audiophile touch" },
-  { id: "balanced", label: "Balanced", desc: "Recommended per-track shaping" },
-  { id: "vivid", label: "Vivid", desc: "Richer punch and separation" },
+  { id: "natural", label: "Subtle", desc: "Light, natural enhancement" },
+  { id: "balanced", label: "Balanced", desc: "Recommended automatic shaping" },
+  { id: "vivid", label: "Rich", desc: "Stronger punch and depth" },
 ];
 
 export const OUTPUT_MODES = [
   { id: "auto", label: "Auto Detect" },
   { id: "headphones", label: "Headphones" },
   { id: "speakers", label: "Speakers" },
-  { id: "small_speakers", label: "Laptop / Small" },
+  { id: "small_speakers", label: "Laptop / Small Speakers" },
 ];
 
 export const ENGINE_MODES = [
-  { id: "rust_shared", label: "Pure-Rust WASAPI · Shared (Recommended)" },
-  { id: "rust_exclusive", label: "Pure-Rust WASAPI · Exclusive (Bit-Perfect)" },
-  { id: "webview", label: "WebView Audio (Fallback)" },
+  { id: "rust_shared", label: "Studio Engine · Standard (Recommended)" },
+  { id: "rust_exclusive", label: "Studio Engine · Direct Exclusive (Audiophile)" },
+  { id: "webview", label: "Browser Audio (Compatibility)" },
 ];
 
 export const CROSSFADE_OPTIONS = [
-  { value: 0, label: "Off (Gapless)" },
+  { value: 0, label: "Seamless (No Fade)" },
   { value: 2, label: "2s · Quick" },
   { value: 3, label: "3s · Smooth (Default)" },
   { value: 5, label: "5s · DJ Blend" },
@@ -40,9 +40,9 @@ function defaultEngineMode() {
 export const SPATIAL_PRESETS = {
   auto: {
     id: "auto",
-    name: "Auto Adaptive Studio",
+    name: "Smart Studio (Auto)",
     shortLabel: "AUTO",
-    desc: "Pure-Rust continuous acoustic-space mastering — adapts EQ, soundstage, air & bass organically to any track and speaker.",
+    desc: "Automatically adapts tone, bass, and spaciousness to every song and listening device.",
     width: 1.26,
     sideAirDb: 1.6,
     subPunch: 0.1,
@@ -56,9 +56,9 @@ export const SPATIAL_PRESETS = {
   },
   direct: {
     id: "direct",
-    name: "Reference Direct",
-    shortLabel: "DIRECT",
-    desc: "Bit-transparent 32-bit float path with centered stereo, zero ambience, and flat EQ.",
+    name: "Original (No Effects)",
+    shortLabel: "ORIGINAL",
+    desc: "Pure, unaltered playback with zero processing and flat EQ.",
     width: 1.0,
     sideAirDb: 0.0,
     subPunch: 0.0,
@@ -72,9 +72,9 @@ export const SPATIAL_PRESETS = {
   },
   spatial: {
     id: "spatial",
-    name: "Spatial 3D Cinema",
-    shortLabel: "SPATIAL 3D",
-    desc: "3D out-of-head binaural soundstage with anchored sub-bass, vocal depth, and crisp air.",
+    name: "Cinema 3D",
+    shortLabel: "CINEMA 3D",
+    desc: "Immersive 3D soundstage with crisp vocals and deep, controlled bass.",
     width: 1.42,
     sideAirDb: 2.5,
     subPunch: 0.22,
@@ -88,9 +88,9 @@ export const SPATIAL_PRESETS = {
   },
   dts: {
     id: "dts",
-    name: "Ultra-Wide & Sub Punch",
-    shortLabel: "WIDE PUNCH",
-    desc: "Ultra-wide M/S soundstage, harmonic sub-bass punch, and high-definition sparkle.",
+    name: "Deep Bass & Wide",
+    shortLabel: "DEEP WIDE",
+    desc: "Wide stereo stage with punchy sub-bass and crisp high-frequency sparkle.",
     width: 1.62,
     sideAirDb: 3.0,
     subPunch: 0.38,
@@ -104,9 +104,9 @@ export const SPATIAL_PRESETS = {
   },
   hall: {
     id: "hall",
-    name: "Concert Hall 360",
-    shortLabel: "HALL 360",
-    desc: "Expansive symphonic venue with 28 ms pre-delay so vocals stay upfront inside a lush hall.",
+    name: "Concert Hall",
+    shortLabel: "CONCERT HALL",
+    desc: "Spacious acoustic venue feel while keeping lead vocals clear and upfront.",
     width: 1.34,
     sideAirDb: 2.0,
     subPunch: 0.14,
@@ -120,9 +120,9 @@ export const SPATIAL_PRESETS = {
   },
   studio: {
     id: "studio",
-    name: "Studio Monitor Crossfeed",
-    shortLabel: "STUDIO PRO",
-    desc: "Bauer ITD+ILD headphone crossfeed mimicking near-field mastering monitors without fatigue.",
+    name: "Studio Monitor",
+    shortLabel: "STUDIO",
+    desc: "Natural speaker-like crossfeed for fatigue-free headphone listening.",
     width: 1.06,
     sideAirDb: 0.5,
     subPunch: 0.0,
@@ -136,9 +136,9 @@ export const SPATIAL_PRESETS = {
   },
   warm: {
     id: "warm",
-    name: "Analog Tube Hi-Res",
-    shortLabel: "TUBE HI-RES",
-    desc: "Warm even-order harmonic weight, velvet upper mids, and silky analog room bloom.",
+    name: "Warm Analog",
+    shortLabel: "WARM ANALOG",
+    desc: "Smooth analog warmth with gentle highs and rich vocal body.",
     width: 1.2,
     sideAirDb: 1.2,
     subPunch: 0.3,
@@ -154,13 +154,13 @@ export const SPATIAL_PRESETS = {
 
 export const EQ_PRESETS = {
   flat: { name: "Flat", gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
-  spatial_3d: { name: "Spatial 3D", gains: [2.0, 1.5, 0.5, -1.0, 0.0, 0.5, 1.0, 2.0, 2.5, 2.0] },
-  wide_punch: { name: "Wide Punch", gains: [3.5, 2.5, 0.5, -1.5, -0.5, 0.5, 1.5, 2.5, 3.0, 2.5] },
+  spatial_3d: { name: "Cinema 3D", gains: [2.0, 1.5, 0.5, -1.0, 0.0, 0.5, 1.0, 2.0, 2.5, 2.0] },
+  wide_punch: { name: "Deep Bass & Wide", gains: [3.5, 2.5, 0.5, -1.5, -0.5, 0.5, 1.5, 2.5, 3.0, 2.5] },
   concert_hall: { name: "Concert Hall", gains: [1.5, 1.0, 0.5, 0.0, 0.5, 1.0, 1.0, 1.0, 1.5, 2.0] },
-  studio_ref: { name: "Studio Reference", gains: [0.5, 0.5, 0.0, -0.5, 0.0, 0.5, 0.5, 0.5, 1.0, 0.5] },
-  tube_warm: { name: "Analog Tube", gains: [2.5, 2.0, 1.5, 1.0, 0.5, 0.0, -0.5, -0.5, 0.5, 0.5] },
+  studio_ref: { name: "Studio Monitor", gains: [0.5, 0.5, 0.0, -0.5, 0.0, 0.5, 0.5, 0.5, 1.0, 0.5] },
+  tube_warm: { name: "Warm Analog", gains: [2.5, 2.0, 1.5, 1.0, 0.5, 0.0, -0.5, -0.5, 0.5, 0.5] },
   vocal: { name: "Vocal Focus", gains: [-1.5, -1.0, -0.5, 0.5, 2.0, 3.0, 2.5, 1.5, 1.0, 0.5] },
-  bass: { name: "Sub & Slam", gains: [4.5, 3.5, 2.0, 0.0, -0.5, 0.0, 0.5, 1.0, 1.5, 1.0] },
+  bass: { name: "Bass Boost", gains: [4.5, 3.5, 2.0, 0.0, -0.5, 0.0, 0.5, 1.0, 1.5, 1.0] },
 };
 
 function dbToLinear(db) {

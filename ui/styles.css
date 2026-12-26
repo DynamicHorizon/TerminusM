@@ -3631,10 +3631,14 @@ html.is-desktop .window-controls {
 }
 
 .auth-primary-block,
-.auth-secondary-block {
+.browser-oauth-panel {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.browser-oauth-panel[hidden] {
+  display: none;
 }
 
 .auth-method-note {
@@ -3650,24 +3654,6 @@ html.is-desktop .window-controls {
   align-items: center;
   justify-content: center;
   gap: 8px;
-}
-
-.auth-method-divider {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 0.8rem;
-  color: var(--ink-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-}
-
-.auth-method-divider::before,
-.auth-method-divider::after {
-  content: "";
-  flex: 1;
-  height: 1px;
-  background: var(--rule);
 }
 
 .btn-google-secondary {
@@ -4665,6 +4651,17 @@ html.is-desktop .desktop-only-inline {
   font-size: 0.78rem;
   color: var(--ink-primary);
   overflow-wrap: anywhere;
+}
+
+.about-kv-val.is-path {
+  display: block;
+  flex-basis: 100%;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 0.74rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
 .toast.is-error {

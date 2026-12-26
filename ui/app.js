@@ -238,6 +238,7 @@ const els = {
   openDataDirBtn: document.getElementById("open-data-dir-btn"),
   advancedAuthDetails: document.getElementById("advanced-auth-details"),
   authTabs: Array.from(document.querySelectorAll("[data-auth-tab]")),
+  browserOauthPanel: document.getElementById("browser-oauth-panel"),
   cookieAuthForm: document.getElementById("cookie-auth-form"),
   oauthAuthForm: document.getElementById("oauth-auth-form"),
   cookieInput: document.getElementById("cookie-input"),
@@ -936,7 +937,7 @@ function updateAuthUI() {
     const syncText = formatRelativeTime(authStatus.lastSyncedAt);
     const handleSuffix = authStatus.accountHandle ? ` (${authStatus.accountHandle})` : "";
     const expired = Boolean(authStatus.sessionExpired);
-    const modeLabel = authStatus.mode === "oauth" ? "Browser OAuth" : "Full YTM Session";
+    const modeLabel = authStatus.mode === "oauth" ? "Google OAuth" : "Google Account";
     els.headerAccountBtn.classList.add("is-connected");
     els.headerAccountBtn.classList.toggle("is-expired", expired);
     els.headerAccountLabel.textContent = expired ? `Reconnect ${compactLabel}` : compactLabel;
@@ -960,14 +961,14 @@ function updateAuthUI() {
     if (els.googleSigninLabel && !els.googleSigninBtn?.disabled) {
       els.googleSigninLabel.textContent =
         authStatus.mode === "cookie"
-          ? "Switch Full YTM Account"
-          : "Full YouTube Music Sync (Built-in Window)";
+          ? "Switch Google Account"
+          : "Sign in via Google";
     }
 
     els.dialogAccountSummary.hidden = false;
     els.dialogAccName.textContent = fullName;
     els.dialogAccMeta.textContent = expired
-      ? "Session expired — reconnect via Browser or Full YTM Window to resume sync"
+      ? "Session expired — click Sign in via Google to reconnect"
       : `${modeLabel} · ${likedSongs.length} liked · ${savedAlbums.length} albums · ${syncText}`;
     if (authStatus.accountAvatar) {
       els.dialogAvatarSlot.innerHTML = `<img class="dialog-avatar" src="${imgProxy(authStatus.accountAvatar)}" alt="${esc(fullName)}" />`;
@@ -986,7 +987,7 @@ function updateAuthUI() {
     }
     els.dialogAccountSummary.hidden = true;
     if (els.googleSigninLabel && !els.googleSigninBtn?.disabled) {
-      els.googleSigninLabel.textContent = "Full YouTube Music Sync (Built-in Window)";
+      els.googleSigninLabel.textContent = "Sign in via Google";
     }
   }
 }
@@ -2348,7 +2349,7 @@ async function renderDrawer() {
           <button type="button" class="btn btn-secondary btn-sm like-btn ${liked ? "is-liked" : ""}" id="studio-like-btn" data-vid="${esc(track.videoId)}">${ICONS.heart}<span>${liked ? "Liked" : "Like"}</span></button>
           <button type="button" class="btn btn-secondary btn-sm download-btn ${offline ? "is-offline" : ""}" id="studio-dl-btn" data-vid="${esc(track.videoId)}">${offline ? ICONS.check : ICONS.download}<span>${offline ? "Saved" : "Offline"}</span></button>
           <button type="button" class="btn btn-ghost btn-sm" id="studio-stage-btn" title="Open Full Stage (F)">Stage</button>
-          <button type="button" class="icon-btn" id="studio-audio-dsp-btn" aria-label="Audio &amp; DSP Settings" title="Open Audio &amp; DSP Settings (S)" style="margin-left:auto">
+          <button type="button" class="icon-btn" id="studio-audio-dsp-btn" aria-label="Sound Settings" title="Sound Settings (S)" style="margin-left:auto">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
           </button>
         </div>
@@ -2544,11 +2545,11 @@ function formatAutoHeadroomLabel() {
 function formatPipelineLabel() {
   if (isNativeEngine()) {
     const active = dsp.nativeTelemetry.wasapiModeActive;
-    if (active === "exclusive") return "WASAPI Excl";
-    if (active === "shared") return "WASAPI Shared";
-    return dsp.config.engineMode === "rust_exclusive" ? "WASAPI Excl" : "WASAPI Shared";
+    if (active === "exclusive") return "Studio Direct";
+    if (active === "shared") return "Studio Standard";
+    return dsp.config.engineMode === "rust_exclusive" ? "Studio Direct" : "Studio Standard";
   }
-  return dsp.workletReady ? "True-Peak -1.2" : "32-bit Float";
+  return dsp.workletReady ? "Protected" : "Browser Audio";
 }
 
 function formatRateLabel(meta) {
@@ -2611,7 +2612,7 @@ function updateAutoSoundSlots(profile) {
   const isAuto = dsp.config.spatialMode === "auto" && !dsp.config.bypassed;
   if (pillEl) {
     pillEl.classList.toggle("is-active", isAuto);
-    pillEl.textContent = isAuto ? "AUTO ACTIVE" : "MANUAL";
+    pillEl.textContent = isAuto ? "SMART AUTO" : "MANUAL";
   }
   if (engSel && engSel.value !== dsp.config.engineMode) {
     engSel.value = dsp.config.engineMode;
@@ -2625,7 +2626,7 @@ function updateAutoSoundSlots(profile) {
   if (archEl) {
     archEl.textContent = !isAuto
       ? dsp.config.bypassed
-        ? "Bypassed"
+        ? "Original Audio"
         : `Manual · ${SPATIAL_PRESETS[dsp.config.spatialMode]?.shortLabel || "CUSTOM"}`
       : profile?.label || (dsp.currentTrackMeta.videoId || nativeState.videoId ? "Analyzing track…" : "Waiting for playback");
   }
@@ -2670,7 +2671,7 @@ function updateAutoSoundSlots(profile) {
       ? parts.join(" · ")
       : isAuto
         ? "Play any track for continuous spectral, stage, and hardware adaptation."
-        : "Switch back to Auto Adaptive Studio for per-track mastering.";
+        : "Switch back to Smart Studio (Auto) for automatic per-track tuning.";
   }
   updateSoundHeadroomCell();
   if (isAuto && profile) {
@@ -2741,7 +2742,7 @@ function startSoundMeterLoop() {
 
 function renderSettingsShellHeader() {
   const tabs = [
-    ["audio", "Audio & DSP", ICONS.sliders],
+    ["audio", "Sound", ICONS.sliders],
     ["themes", "Themes", ICONS.palette],
     ["updates", "Updates & About", ICONS.downloadCloud],
   ];
@@ -2749,7 +2750,7 @@ function renderSettingsShellHeader() {
     <section class="page-head">
       <div>
         <h1>Settings <span class="version-pill">${APP_VERSION_LABEL}</span></h1>
-        <p class="page-sub">32-bit float spatial audio, custom themes, and local app updates</p>
+        <p class="page-sub">Adaptive studio sound, custom themes, and local app updates</p>
       </div>
     </section>
     <div class="settings-tabs" role="tablist" aria-label="Settings sections">
@@ -2815,7 +2816,7 @@ function renderSoundView() {
   const activeCf = isAuto && autoP ? autoP.crossfeed : (cfg.crossfeed || 0);
   const archText = !isAuto
     ? cfg.bypassed
-      ? "Bypassed"
+      ? "Original Audio"
       : `Manual · ${SPATIAL_PRESETS[cfg.spatialMode]?.shortLabel || "CUSTOM"}`
     : autoP?.label || (dsp.currentTrackMeta.videoId || nativeState.videoId ? "Analyzing track…" : "Waiting for playback");
   const rawLoud = dsp.currentTrackMeta.loudnessDb;
@@ -2832,7 +2833,7 @@ function renderSoundView() {
   const modeOpts = Object.values(SPATIAL_PRESETS)
     .map(
       (p) =>
-        `<option value="${p.id}" ${cfg.spatialMode === p.id ? "selected" : ""}>${esc(p.id === "auto" ? "Auto Adaptive Studio (Recommended)" : p.name)}</option>`
+        `<option value="${p.id}" ${cfg.spatialMode === p.id ? "selected" : ""}>${esc(p.id === "auto" ? "Smart Studio (Auto) · Recommended" : p.name)}</option>`
     )
     .join("");
 
@@ -2868,25 +2869,25 @@ function renderSoundView() {
       ${renderSettingsShellHeader()}
       <div class="sound-studio">
         <div class="theme-toolbar">
-          <div style="font-size:0.86rem;color:var(--ink-secondary)">Rust adaptive mastering · ISO 226 loudness · 4x oversampled True-Peak ceiling (−1.2 dBTP)</div>
+          <div style="font-size:0.86rem;color:var(--ink-secondary)">Adaptive studio sound · Automatic volume balance · Anti-clipping protection</div>
           <div class="theme-toolbar-actions">
-            <button type="button" class="dsp-bypass-btn ${cfg.bypassed ? "is-bypassed" : ""}" id="dsp-bypass-btn" aria-pressed="${cfg.bypassed ? "true" : "false"}">${cfg.bypassed ? "Bypassed (Raw)" : "DSP Active"}</button>
+            <button type="button" class="dsp-bypass-btn ${cfg.bypassed ? "is-bypassed" : ""}" id="dsp-bypass-btn" aria-pressed="${cfg.bypassed ? "true" : "false"}">${cfg.bypassed ? "Original Audio" : "Sound Effects On"}</button>
             <button type="button" class="btn btn-secondary btn-sm" id="dsp-reset-btn">Reset Defaults</button>
           </div>
         </div>
 
-        <section class="auto-studio-card" aria-label="Auto Adaptive Mastering">
+        <section class="auto-studio-card" aria-label="Smart Studio Sound">
           <div class="auto-studio-top">
             <div class="auto-studio-identity">
               <div class="auto-badge-row">
-                <span class="auto-mode-pill ${isAuto ? "is-active" : ""}" id="auto-mode-pill">${isAuto ? "AUTO ACTIVE" : "MANUAL"}</span>
+                <span class="auto-mode-pill ${isAuto ? "is-active" : ""}" id="auto-mode-pill">${isAuto ? "SMART AUTO" : "MANUAL"}</span>
                 <span class="auto-arch-badge" id="auto-arch-badge">${esc(archText)}</span>
                 <span class="auto-conf-badge ${confLocked ? "is-locked" : ""}" id="auto-conf-badge"${showConf ? "" : " hidden"}>${esc(confText)}</span>
                 <span class="auto-output-badge" id="auto-output-badge">${esc(resolveCurrentOutputLabel())}</span>
               </div>
               <div class="auto-device-meta">
                 <span>Output device: <strong id="auto-device-name">${esc(dsp.detectedDevice?.deviceName || "Default Audio Output")}</strong></span>
-                <span>· LUFS Match: <strong class="dsp-mono-val" id="auto-lufs-val">${esc(lufsText)}</strong></span>
+                <span>· Volume Match: <strong class="dsp-mono-val" id="auto-lufs-val">${esc(lufsText)}</strong></span>
               </div>
             </div>
           </div>
@@ -2901,12 +2902,12 @@ function renderSoundView() {
               <select class="settings-select" id="dsp-mode-select" aria-label="Sound Mode">${modeOpts}</select>
             </label>
             <label class="auto-select-field">
-              <span class="telemetry-label">Auto Intensity</span>
-              <select class="settings-select" id="dsp-intensity-select" aria-label="Auto Intensity" ${isAuto ? "" : "disabled"}>${intensityOpts}</select>
+              <span class="telemetry-label">Effect Strength</span>
+              <select class="settings-select" id="dsp-intensity-select" aria-label="Effect Strength" ${isAuto ? "" : "disabled"}>${intensityOpts}</select>
             </label>
             <label class="auto-select-field">
-              <span class="telemetry-label">Output Hardware</span>
-              <select class="settings-select" id="dsp-output-select" aria-label="Output Hardware">${outputOpts}</select>
+              <span class="telemetry-label">Listening Device</span>
+              <select class="settings-select" id="dsp-output-select" aria-label="Listening Device">${outputOpts}</select>
             </label>
           </div>
 
@@ -2919,7 +2920,7 @@ function renderSoundView() {
               ? autoP.notes.join(" · ")
               : isAuto
                 ? "Play any track for continuous spectral, stage, and hardware adaptation."
-                : "Switch back to Auto Adaptive Studio for per-track mastering."
+                : "Switch back to Smart Studio (Auto) for automatic per-track tuning."
           )}</p>
         </section>
 
@@ -2937,26 +2938,26 @@ function renderSoundView() {
             <div class="telemetry-val" id="sound-rate-val">${esc(rateStr)}</div>
           </div>
           <div class="telemetry-cell">
-            <div class="telemetry-label">DSP Pipeline</div>
+            <div class="telemetry-label">Audio Path</div>
             <div class="telemetry-val" id="sound-pipeline-val">${esc(sourceStr)}</div>
           </div>
           <div class="telemetry-cell">
-            <div class="telemetry-label">Auto Headroom</div>
+            <div class="telemetry-label">Safety Margin</div>
             <div class="telemetry-val" id="sound-auto-headroom-val">${esc(formatAutoHeadroomLabel())}</div>
           </div>
         </section>
 
         <section class="sound-card">
-          <h2 class="sound-card-title">Output Headroom &amp; Protection</h2>
+          <h2 class="sound-card-title">Volume &amp; Clarity Protection</h2>
           <div class="sound-protection-grid">
             <div class="dsp-slider-group">
               <div class="dsp-slider-row">
                 <div class="dsp-slider-head">
-                  <span>Output Preamp / Ceiling</span>
+                  <span>Output Level Limit</span>
                   <span class="dsp-mono-val" id="dsp-preamp-val">${preampVal.toFixed(1)} dB</span>
                 </div>
-                <input type="range" class="dsp-range" id="dsp-preamp-slider" min="-12" max="0" step="0.5" value="${preampVal}" aria-label="Output Preamp Ceiling" />
-                <p class="sound-helper-note">True-Peak Limiter caps inter-sample peaks at −1.2 dBTP so Windows CAudioLimiter stays off even at 100% volume.</p>
+                <input type="range" class="dsp-range" id="dsp-preamp-slider" min="-12" max="0" step="0.5" value="${preampVal}" aria-label="Output Level Limit" />
+                <p class="sound-helper-note">Built-in limiter prevents harsh clipping and speaker distortion even at 100% volume.</p>
               </div>
 
               <div class="headroom-meter" aria-label="Live output peak and limiter meter">
@@ -2973,11 +2974,11 @@ function renderSoundView() {
 
             <div class="dsp-slider-group">
               <label class="switch-row">
-                <span>ISO 226 Low-Volume Loudness</span>
+                <span>Low-Volume Clarity Boost</span>
                 <input type="checkbox" id="dsp-iso-toggle" ${cfg.dynamicLoudness ? "checked" : ""} />
               </label>
               <label class="switch-row">
-                <span>Adaptive Loudness Leveling</span>
+                <span>Auto Volume Leveling</span>
                 <input type="checkbox" id="dsp-norm-toggle" ${cfg.normalizeLoudness ? "checked" : ""} />
               </label>
               <label class="switch-row">
@@ -2985,8 +2986,8 @@ function renderSoundView() {
                 <input type="checkbox" id="yt-scrobble-toggle" ${state.library.scrobbleEnabled ? "checked" : ""} />
               </label>
               <label class="auto-select-field" style="margin-top:4px">
-                <span class="telemetry-label">Crossfade / Gapless</span>
-                <select class="settings-select" id="dsp-crossfade-select" aria-label="Crossfade and Gapless transition">
+                <span class="telemetry-label">Track Transitions</span>
+                <select class="settings-select" id="dsp-crossfade-select" aria-label="Track Transitions">
                   ${CROSSFADE_OPTIONS.map(
                     (opt) =>
                       `<option value="${opt.value}" ${Number(cfg.crossfadeSec) === opt.value ? "selected" : ""}>${esc(opt.label)}</option>`
@@ -2998,31 +2999,31 @@ function renderSoundView() {
         </section>
 
         <details class="advanced-dsp-box" id="advanced-dsp-box" ${isAuto ? "" : "open"}>
-          <summary class="advanced-dsp-summary">Manual Stage Sliders &amp; 10-Band Parametric EQ</summary>
+          <summary class="advanced-dsp-summary">Custom Equalizer &amp; Soundstage</summary>
           <div class="sound-studio-grid advanced-dsp-grid">
             <section class="sound-card">
-              <h2 class="sound-card-title">Acoustic Stage &amp; Punch</h2>
+              <h2 class="sound-card-title">Soundstage &amp; Tone</h2>
               <div class="dsp-slider-group">
                 <div class="dsp-slider-row">
                   <div class="dsp-slider-head">
-                    <span>Stereo Width (Mid/Side)</span>
+                    <span>Stereo Width</span>
                     <span class="dsp-mono-val" id="dsp-width-val">${Math.round(activeWidth * 100)}%</span>
                   </div>
                   <input type="range" class="dsp-range" id="dsp-width-slider" min="0.8" max="2.0" step="0.02" value="${activeWidth}" aria-label="Stereo Width" />
                 </div>
                 <div class="dsp-slider-row">
                   <div class="dsp-slider-head">
-                    <span>Sub-Bass Punch (Harmonic)</span>
+                    <span>Bass Punch</span>
                     <span class="dsp-mono-val" id="dsp-sub-val">${Math.round(activeSub * 100)}%</span>
                   </div>
-                  <input type="range" class="dsp-range" id="dsp-sub-slider" min="0" max="1" step="0.02" value="${activeSub}" aria-label="Sub-Bass Punch" />
+                  <input type="range" class="dsp-range" id="dsp-sub-slider" min="0" max="1" step="0.02" value="${activeSub}" aria-label="Bass Punch" />
                 </div>
                 <div class="dsp-slider-row">
                   <div class="dsp-slider-head">
-                    <span>3D Room Ambience</span>
+                    <span>Room Depth</span>
                     <span class="dsp-mono-val" id="dsp-ambience-val">${Math.round(activeAmb * 100)}%</span>
                   </div>
-                  <input type="range" class="dsp-range" id="dsp-ambience-slider" min="0" max="0.65" step="0.02" value="${activeAmb}" aria-label="3D Room Ambience" />
+                  <input type="range" class="dsp-range" id="dsp-ambience-slider" min="0" max="0.65" step="0.02" value="${activeAmb}" aria-label="Room Depth" />
                 </div>
                 <div class="dsp-slider-row">
                   <div class="dsp-slider-head">
@@ -3036,7 +3037,7 @@ function renderSoundView() {
 
             <section class="sound-card">
               <div class="eq-header">
-                <h2 class="sound-card-title" style="margin:0;white-space:nowrap">10-Band Parametric EQ</h2>
+                <h2 class="sound-card-title" style="margin:0;white-space:nowrap">10-Band Equalizer</h2>
                 <div style="display:flex;gap:6px;align-items:center">
                   <select class="eq-select" id="dsp-eq-preset" aria-label="EQ Preset">
                     ${eqOpts}
@@ -3085,10 +3086,10 @@ function renderSoundView() {
     }
     toast(
       nextMode === "rust_exclusive"
-        ? "Switched to Pure-Rust WASAPI Exclusive (bit-perfect)."
+        ? "Switched to Studio Engine (Direct Exclusive)."
         : nextMode === "rust_shared"
-          ? "Switched to Pure-Rust WASAPI Shared."
-          : "Switched to WebView Audio fallback."
+          ? "Switched to Studio Engine (Standard)."
+          : "Switched to Browser Audio (Compatibility)."
     );
   });
 
@@ -3897,11 +3898,11 @@ async function renderUpdatesTab() {
             </div>
             <div class="about-kv-row">
               <span class="about-kv-key">Local Data Folder</span>
-              <span class="about-kv-val">${esc(info.dataDir)}</span>
+              <span class="about-kv-val is-path">${esc(info.dataDir).replace(/([\\/])/g, "$1<wbr>")}</span>
             </div>
             <div class="about-kv-row">
               <span class="about-kv-key">Custom Themes Folder</span>
-              <span class="about-kv-val">${esc(info.themesDir)}</span>
+              <span class="about-kv-val is-path">${esc(info.themesDir).replace(/([\\/])/g, "$1<wbr>")}</span>
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
@@ -5711,12 +5712,12 @@ function setGoogleAuthUiState(busy, statusText = "", isError = false, activeMode
   }
   if (els.googleSigninLabel) {
     if (busy && activeMode === "ytm") {
-      els.googleSigninLabel.textContent = statusText || "Waiting for Google Sign-In...";
+      els.googleSigninLabel.textContent = statusText || "Signing in via Google...";
     } else {
       els.googleSigninLabel.textContent =
         state.library.authStatus.connected && state.library.authStatus.mode === "cookie"
-          ? "Switch Full YTM Account"
-          : "Full YouTube Music Sync (Built-in Window)";
+          ? "Switch Google Account"
+          : "Sign in via Google";
     }
   }
   if (els.googleAuthStatus) {
@@ -5735,7 +5736,7 @@ function openAuthDialog() {
   if (state.library.authStatus?.connected && state.library.authStatus?.sessionExpired) {
     setGoogleAuthUiState(
       false,
-      "Your Google session expired, so syncing stopped. Reconnect via Default Browser or Full YTM Window (your local cache stays safe).",
+      "Your Google session expired, so syncing stopped. Click Sign in via Google to reconnect (your local cache stays safe).",
       true
     );
   } else if (!state.browserOauthBusy) {
@@ -5856,12 +5857,12 @@ els.authDialog?.addEventListener("close", () => {
 
 els.googleSigninBtn?.addEventListener("click", () => {
   if (typeof window.ipc?.postMessage === "function") {
-    setGoogleAuthUiState(true, "Waiting for Google Sign-In in the built-in window...", false, "ytm");
+    setGoogleAuthUiState(true, "Signing in via Google...", false, "ytm");
     window.ipc.postMessage("auth:google-login");
   } else {
     setGoogleAuthUiState(
       false,
-      "Built-in persistent Sign-In runs inside the TerminusM desktop app. Use Default Browser Sign-In above or Advanced import below."
+      "Desktop Google Sign-In runs inside the TerminusM app. Use Advanced options below in web mode."
     );
     if (els.advancedAuthDetails) els.advancedAuthDetails.open = true;
   }
@@ -5908,6 +5909,7 @@ els.authTabs.forEach((tab) => {
   tab.addEventListener("click", () => {
     const mode = tab.dataset.authTab;
     els.authTabs.forEach((t) => t.classList.toggle("is-active", t === tab));
+    if (els.browserOauthPanel) els.browserOauthPanel.hidden = mode !== "browser";
     els.cookieAuthForm.hidden = mode !== "cookie";
     els.oauthAuthForm.hidden = mode !== "oauth";
   });
