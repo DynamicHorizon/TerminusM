@@ -3,6 +3,17 @@
 All notable changes to **TerminusM** are documented here.
 GitHub Releases use the `### New Features`, `### Improvements`, and `### Bug Fixes` headings so the in-app updater renders structured changelogs automatically.
 
+## [1.1.0-beta.3] - 2026-12-27
+
+### New Features
+- **16-Character Per-Strategy MIR Solver**: added `spectral_flatness`, `harmonic_ratio`, and `tempo_pulse` acoustic axes (schema `v3`) plus dedicated strategies for **Rock · Guitar Drive**, **Orchestral · Symphonic**, **Ambient · Ethereal**, **Lo-fi · Vintage Tape** (prevents high-shelf tape hiss boost), **Jazz · Live Room**, and **Acoustic · Intimate Solo**.
+- **Personal Sound Profile & 30s Blind A/B Ear Calibration**: choose **Harman Balanced**, **Audiophile Reference**, **Warm Analog**, or **Vivid / Bass-Forward**, or run the live 5-round **Calibrate to My Ears (30s)** A/B listening test to save your personal bass/vocal/treble-tilt/stage curve locally.
+- **Headphone AutoEQ Parametric EQ Import**: import standard Equalizer APO / `autoeq.app` `.txt` profiles (up to 10 peaking filters + preamp gain) directly into the Rust `f64` engine.
+- **Dual-Philosophy DSP Engine (`Studio Adaptive` vs `Audiophile Reference`)**: switch instantaneously between expressive adaptive mastering and minimal-coloration **Audiophile Reference** (zero artificial saturation/reverb, surgical ±1.5 dB auto EQ, full AutoEQ + Personal Taste + BS.1770-4 loudness + 4× True-Peak Limiter).
+
+### Improvements
+- Expanded the Smart Studio control grid cleanly to accommodate **DSP Philosophy** and prefixed the transport dock badge with `REF ·` when running in Audiophile Reference mode.
+
 ## [1.1.0-beta.2] - 2026-12-27
 
 ### Bug Fixes

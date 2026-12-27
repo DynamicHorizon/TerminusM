@@ -1,4 +1,4 @@
-use crate::models::{AutoDspProfile, AutoProfileRequest, TrackSignature};
+use crate::models::{AutoDspProfile, AutoProfileRequest, PersonalTasteProfile, TrackSignature};
 
 fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
     if !v.is_finite() {
@@ -61,6 +61,21 @@ fn is_likely_instrumental_title(title: Option<&str>) -> bool {
     KEYWORDS.iter().any(|kw| lower.contains(kw))
 }
 
+fn resolve_taste_biases(taste: &PersonalTasteProfile) -> (f64, f64, f64, f64) {
+    match taste.preset.trim().to_ascii_lowercase().as_str() {
+        "reference" => (-0.8, 0.2, 0.4, -0.06),
+        "warm" => (0.9, 0.3, -0.9, 0.0),
+        "vivid" => (1.4, 0.3, 1.0, 0.10),
+        "custom" => (
+            clamp(taste.bass_bias_db, -3.0, 3.0),
+            clamp(taste.vocal_bias_db, -2.5, 2.5),
+            clamp(taste.treble_tilt_db, -3.0, 3.0),
+            clamp(taste.stage_bias, -0.25, 0.25),
+        ),
+        _ => (0.0, 0.0, 0.0, 0.0), // harman balanced
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn describe_acoustic_character(
     sub_bass: f64,
@@ -72,6 +87,9 @@ fn describe_acoustic_character(
     darkness: f64,
     organic_mid: f64,
     stereo: f64,
+    flatness: f64,
+    harmonic_ratio: f64,
+    tempo_pulse: f64,
 ) -> (&'static str, &'static str, &'static str) {
     if sub_bass >= 0.54 && energy >= 0.50 {
         ("high_energy_sub", "High-Energy · Deep Sub", "DEEP ENERGY")
@@ -81,6 +99,27 @@ fn describe_acoustic_character(
         ("vocal_cinematic", "Vocal · Cinematic", "VOCAL OPEN")
     } else if vocal_focus >= 0.64 {
         ("vocal_forward", "Vocal · Crisp Focus", "VOCAL FOCUS")
+    } else if energy >= 0.52 && density >= 0.46 && flatness >= 0.34 {
+        ("rock_drive", "Rock · Guitar Drive", "ROCK DRIVE")
+    } else if dynamics >= 0.58 && harmonic_ratio >= 0.56 && stereo >= 0.44 && sub_bass < 0.42 {
+        ("orchestral_symphonic", "Orchestral · Symphonic", "ORCHESTRAL")
+    } else if harmonic_ratio >= 0.68 && tempo_pulse < 0.28 && energy < 0.38 {
+        ("ambient_ethereal", "Ambient · Ethereal", "AMBIENT")
+    } else if darkness >= 0.50 && brightness < 0.22 && tempo_pulse < 0.50 {
+        ("lofi_vintage", "Lo-fi · Vintage Tape", "LO-FI WARM")
+    } else if dynamics >= 0.52
+        && organic_mid >= 0.34
+        && (0.25..=0.62).contains(&tempo_pulse)
+        && sub_bass < 0.42
+    {
+        ("jazz_live", "Jazz · Live Room", "JAZZ LIVE")
+    } else if vocal_focus < 0.56
+        && sub_bass < 0.40
+        && organic_mid >= 0.38
+        && harmonic_ratio >= 0.52
+        && stereo < 0.42
+    {
+        ("acoustic_solo", "Acoustic · Intimate Solo", "SOLO ACOUSTIC")
     } else if vocal_focus < 0.56 && sub_bass < 0.42 && organic_mid >= 0.38 && stereo >= 0.42 {
         ("acoustic_instrumental", "Acoustic · Organic Stage", "ACOUSTIC")
     } else if energy >= 0.54 && density >= 0.48 {
@@ -95,6 +134,60 @@ fn describe_acoustic_character(
         ("warm_lush", "Warm · Lush Depth", "WARM LUSH")
     } else {
         ("balanced_open", "Balanced · Open Stage", "OPEN STAGE")
+    }
+}
+
+fn apply_character_strategy(
+    arch_id: &str,
+    eq: &mut [f64; 10],
+    width: &mut f64,
+    sub_punch: &mut f64,
+    air_silk: &mut f64,
+    ambience: &mut f64,
+) {
+    match arch_id {
+        "lofi_vintage" => {
+            // Respect intentional tape roll-off — never boost 8-16 kHz hiss.
+            eq[8] = eq[8].min(0.15);
+            eq[9] = eq[9].min(0.20);
+            *air_silk *= 0.30;
+            *ambience = (*ambience * 1.15).min(0.22);
+        }
+        "rock_drive" => {
+            eq[3] -= 0.45; // clean low-mid mud
+            eq[7] -= 0.35; // tame 4 kHz guitar bite
+            eq[8] -= 0.30; // tame cymbal glare
+            eq[1] += 0.25; // keep kick body punchy
+        }
+        "orchestral_symphonic" => {
+            *sub_punch *= 0.35;
+            *air_silk *= 0.55;
+            *width = (*width + 0.08).min(1.48);
+            *ambience = (*ambience * 1.10).min(0.24);
+        }
+        "ambient_ethereal" => {
+            *sub_punch *= 0.25;
+            eq[5] -= 0.20;
+            eq[6] -= 0.20;
+            *width = (*width + 0.10).min(1.50);
+            *ambience = (*ambience * 1.25).min(0.26);
+        }
+        "jazz_live" => {
+            *sub_punch *= 0.40;
+            eq[4] += 0.15;
+            eq[9] = eq[9].min(1.45);
+        }
+        "acoustic_solo" => {
+            *sub_punch *= 0.30;
+            eq[2] += 0.25;
+            *width = (*width).min(1.24);
+        }
+        "acoustic_instrumental" => {
+            *sub_punch *= 0.40;
+            eq[2] += 0.20;
+            eq[3] = eq[3].max(-0.85);
+        }
+        _ => {}
     }
 }
 
@@ -144,6 +237,10 @@ pub fn compute_auto_dsp_profile(
     let brightness = clamp((brilliance + air * 1.4) * 3.5, 0.0, 1.0);
     let density = clamp((low_mid + vocal * 0.65 + presence * 0.75) * 1.05, 0.0, 1.0);
     let organic_mid = vocal + low_mid;
+    let flatness = clamp(f.spectral_flatness, 0.0, 1.0);
+    let harmonic_ratio = clamp(f.harmonic_ratio, 0.0, 1.0);
+    let tempo_pulse = clamp(f.tempo_pulse, 0.0, 1.0);
+    let is_reference = req.dsp_engine_style.trim().eq_ignore_ascii_case("reference");
 
     let (arch_id, label, short_label) = describe_acoustic_character(
         sub_bass,
@@ -155,6 +252,9 @@ pub fn compute_auto_dsp_profile(
         darkness,
         organic_mid,
         stereo,
+        flatness,
+        harmonic_ratio,
+        tempo_pulse,
     );
 
     // 10-band continuous EQ: [32, 64, 125, 250, 500, 1k, 2k, 4k, 8k, 16k]
@@ -196,6 +296,15 @@ pub fn compute_auto_dsp_profile(
     let pre_delay_ms = clamp(14.0 + dynamics * 7.0 + vocal_focus * 3.0, 13.0, 24.0);
     let mut crossfeed = clamp(0.12 + dynamics * 0.06 + vocal_focus * 0.04, 0.10, 0.22);
 
+    apply_character_strategy(
+        arch_id,
+        &mut eq,
+        &mut width,
+        &mut sub_punch,
+        &mut air_silk,
+        &mut ambience,
+    );
+
     // Scale tonal and stage shaping by user intensity ("natural" | "balanced" | "vivid").
     let scale = intensity_multiplier(&req.intensity);
     for val in &mut eq {
@@ -214,33 +323,79 @@ pub fn compute_auto_dsp_profile(
         width = clamp(1.0 + (width - 1.0) * trim, 1.16, 1.46);
     }
 
+    let (bass_bias, vocal_bias, treble_tilt, stage_bias) = resolve_taste_biases(&req.taste);
+    if is_reference {
+        // Audiophile Reference: minimal-coloration surgical EQ + zero synthetic coloration.
+        for g in &mut eq {
+            *g = clamp(*g * 0.45, -1.5, 1.5);
+        }
+        width = 1.0;
+        side_air_db = 0.0;
+        sub_punch = 0.0;
+        air_silk = 0.0;
+        ambience = 0.0;
+    }
+
+    // Apply listener preference curve (Harman / Reference / Warm / Vivid / Calibrated Custom).
+    eq[0] = clamp(eq[0] + bass_bias, -4.5, 4.5);
+    eq[1] = clamp(eq[1] + bass_bias * 0.78, -4.5, 4.5);
+    eq[2] = clamp(eq[2] + bass_bias * 0.35, -4.5, 4.5);
+    eq[5] = clamp(eq[5] + vocal_bias * 0.65, -4.0, 4.0);
+    eq[6] = clamp(eq[6] + vocal_bias, -4.0, 4.0);
+    eq[7] = clamp(eq[7] + vocal_bias * 0.45 + treble_tilt * 0.40, -4.5, 4.5);
+    eq[8] = clamp(eq[8] + treble_tilt * 0.78, -4.5, 4.5);
+    eq[9] = clamp(eq[9] + treble_tilt, -4.5, 4.5);
+    if is_reference {
+        for g in &mut eq {
+            *g = clamp(*g, -3.0, 3.0);
+        }
+    } else {
+        width = clamp(width + stage_bias, 0.90, 1.56);
+    }
+
     let output_resolved = resolve_output_mode(&req.output_mode, detected_form_factor);
     let mut notes = Vec::new();
     notes.push(format!("Character: {}", label));
+    if is_reference {
+        notes.push("Audiophile Reference: minimal-coloration mastering".to_string());
+    }
+    if req.taste.preset != "harman" {
+        notes.push(format!("Taste: {}", req.taste.preset));
+    }
 
     let sub_hpf_hz = match output_resolved.as_str() {
         "headphones" => {
-            crossfeed = clamp(crossfeed, 0.10, 0.24);
-            width = clamp(width, 1.18, 1.50);
-            notes.push("Bauer crossfeed active for headphones".to_string());
+            if is_reference {
+                crossfeed = 0.10;
+            } else {
+                crossfeed = clamp(crossfeed, 0.10, 0.24);
+                width = clamp(width, 1.18, 1.56);
+                notes.push("Bauer crossfeed active for headphones".to_string());
+            }
             20.0
         }
         "small_speakers" => {
             crossfeed = 0.0;
-            width = clamp(width, 1.12, 1.22);
-            ambience = clamp(ambience * 0.50, 0.05, 0.10);
-            eq[0] = clamp(eq[0] - 1.8, -3.5, 1.5);
-            eq[6] = clamp(eq[6] + 0.6, -3.5, 4.0);
-            sub_punch = clamp(sub_punch + 0.16, 0.12, 0.42);
-            notes.push("62 Hz excursion guard + psychoacoustic bass harmonics".to_string());
+            if !is_reference {
+                width = clamp(width, 1.10, 1.24);
+                ambience = clamp(ambience * 0.50, 0.05, 0.10);
+                eq[0] = clamp(eq[0] - 1.8, -4.5, 1.5);
+                eq[6] = clamp(eq[6] + 0.6, -4.0, 4.0);
+                sub_punch = clamp(sub_punch + 0.16, 0.12, 0.42);
+                notes.push("62 Hz excursion guard + psychoacoustic bass harmonics".to_string());
+            }
             62.0
         }
         _ => {
             crossfeed = 0.0;
-            width = clamp(width, 1.20, 1.36);
-            side_air_db = clamp(side_air_db, 1.2, 2.5);
-            ambience = clamp(ambience * 0.80, 0.08, 0.16);
-            notes.push("Open stereo speaker stage (crossfeed off)".to_string());
+            if !is_reference {
+                let lo = (1.20 + stage_bias.min(0.0)).max(1.05);
+                let hi = (1.36 + stage_bias.max(0.0)).min(1.50);
+                width = clamp(width, lo, hi);
+                side_air_db = clamp(side_air_db, 1.2, 2.5);
+                ambience = clamp(ambience * 0.80, 0.08, 0.16);
+                notes.push("Open stereo speaker stage (crossfeed off)".to_string());
+            }
             24.0
         }
     };
@@ -308,7 +463,7 @@ pub fn compute_auto_dsp_profile(
 #[cfg(test)]
 mod tests {
     use super::compute_auto_dsp_profile;
-    use crate::models::{AutoProfileRequest, MirFeatures};
+    use crate::models::{AutoProfileRequest, MirFeatures, PersonalTasteProfile};
 
     fn base_req(features: MirFeatures) -> AutoProfileRequest {
         AutoProfileRequest {
@@ -316,6 +471,8 @@ mod tests {
             loudness_db: None,
             output_mode: "auto".to_string(),
             intensity: "balanced".to_string(),
+            dsp_engine_style: "studio".to_string(),
+            taste: PersonalTasteProfile::default(),
             track_title: None,
             artist_name: None,
         }
@@ -337,6 +494,9 @@ mod tests {
             vocal_mid_ratio: 0.86,
             vocal_center_contrast: 0.16,
             vocal_syllabic_mod: 0.38,
+            spectral_flatness: 0.12,
+            harmonic_ratio: 0.68,
+            tempo_pulse: 0.32,
             stereo_width: 0.38,
             sample_confidence: 0.9,
         });
@@ -365,6 +525,9 @@ mod tests {
             vocal_mid_ratio: 0.32,
             vocal_center_contrast: 0.0,
             vocal_syllabic_mod: 0.0,
+            spectral_flatness: 0.22,
+            harmonic_ratio: 0.38,
+            tempo_pulse: 0.78,
             stereo_width: 0.50,
             sample_confidence: 0.95,
         });
@@ -395,6 +558,9 @@ mod tests {
             vocal_mid_ratio: 0.45,
             vocal_center_contrast: 0.0,
             vocal_syllabic_mod: 0.0,
+            spectral_flatness: 0.26,
+            harmonic_ratio: 0.42,
+            tempo_pulse: 0.68,
             stereo_width: 0.46,
             sample_confidence: 0.9,
         });
@@ -422,6 +588,9 @@ mod tests {
             vocal_mid_ratio: 0.5,
             vocal_center_contrast: 0.0,
             vocal_syllabic_mod: 0.0,
+            spectral_flatness: 0.18,
+            harmonic_ratio: 0.48,
+            tempo_pulse: 0.50,
             stereo_width: 0.4,
             sample_confidence: 0.9,
         };
@@ -453,6 +622,9 @@ mod tests {
             vocal_mid_ratio: 0.6,
             vocal_center_contrast: 0.0,
             vocal_syllabic_mod: 0.0,
+            spectral_flatness: 0.18,
+            harmonic_ratio: 0.55,
+            tempo_pulse: 0.40,
             stereo_width: 0.4,
             sample_confidence: 0.9,
         };
@@ -490,6 +662,9 @@ mod tests {
             vocal_mid_ratio: 0.40,
             vocal_center_contrast: 0.0,
             vocal_syllabic_mod: 0.0,
+            spectral_flatness: 0.14,
+            harmonic_ratio: 0.52,
+            tempo_pulse: 0.42,
             stereo_width: 0.42,
             sample_confidence: 0.9,
         });
@@ -511,6 +686,9 @@ mod tests {
             vocal_mid_ratio: 0.45,
             vocal_center_contrast: 0.0,
             vocal_syllabic_mod: 0.0,
+            spectral_flatness: 0.16,
+            harmonic_ratio: 0.52,
+            tempo_pulse: 0.42,
             stereo_width: 0.48,
             sample_confidence: 0.9,
         });
@@ -532,6 +710,9 @@ mod tests {
             vocal_mid_ratio: 0.42,
             vocal_center_contrast: 0.0,
             vocal_syllabic_mod: 0.0,
+            spectral_flatness: 0.16,
+            harmonic_ratio: 0.48,
+            tempo_pulse: 0.40,
             stereo_width: 0.38,
             sample_confidence: 0.9,
         });
@@ -556,6 +737,9 @@ mod tests {
             vocal_mid_ratio: 0.58,
             vocal_center_contrast: 0.01,
             vocal_syllabic_mod: 0.16,
+            spectral_flatness: 0.14,
+            harmonic_ratio: 0.46,
+            tempo_pulse: 0.68,
             stereo_width: 0.62,
             sample_confidence: 0.92,
         });
@@ -574,5 +758,108 @@ mod tests {
         assert_ne!(p_mono.archetype, "vocal_forward");
         assert_ne!(p_mono.archetype, "vocal_cinematic");
         assert!(p_mono.signature.vocal < 0.45, "mono_vocal={}", p_mono.signature.vocal);
+    }
+
+    #[test]
+    fn classifies_rock_orchestral_lofi_ambient_and_reference_engine() {
+        let base_f = MirFeatures {
+            sub: 0.09,
+            bass: 0.15,
+            low_mid: 0.20,
+            vocal: 0.22,
+            presence: 0.14,
+            brilliance: 0.10,
+            air: 0.06,
+            spectral_tilt: -3.5,
+            crest_factor: 7.0,
+            transient_flux: 0.62,
+            vocal_mid_ratio: 0.50,
+            vocal_center_contrast: 0.02,
+            vocal_syllabic_mod: 0.15,
+            spectral_flatness: 0.42,
+            harmonic_ratio: 0.36,
+            tempo_pulse: 0.72,
+            stereo_width: 0.50,
+            sample_confidence: 0.92,
+        };
+        let p_rock = compute_auto_dsp_profile(&base_req(base_f.clone()), "speakers");
+        assert_eq!(p_rock.archetype, "rock_drive");
+
+        let mut orch_f = base_f.clone();
+        orch_f.crest_factor = 14.5;
+        orch_f.transient_flux = 0.24;
+        orch_f.spectral_flatness = 0.12;
+        orch_f.harmonic_ratio = 0.68;
+        orch_f.stereo_width = 0.58;
+        orch_f.tempo_pulse = 0.35;
+        let p_orch = compute_auto_dsp_profile(&base_req(orch_f), "headphones");
+        assert_eq!(p_orch.archetype, "orchestral_symphonic");
+
+        let mut amb_f = base_f.clone();
+        amb_f.crest_factor = 11.0;
+        amb_f.transient_flux = 0.12;
+        amb_f.spectral_flatness = 0.10;
+        amb_f.harmonic_ratio = 0.80;
+        amb_f.tempo_pulse = 0.15;
+        let p_amb = compute_auto_dsp_profile(&base_req(amb_f), "headphones");
+        assert_eq!(p_amb.archetype, "ambient_ethereal");
+
+        let mut lofi_f = base_f.clone();
+        lofi_f.spectral_tilt = -7.8;
+        lofi_f.brilliance = 0.02;
+        lofi_f.air = 0.01;
+        lofi_f.crest_factor = 10.5;
+        lofi_f.transient_flux = 0.22;
+        lofi_f.harmonic_ratio = 0.54;
+        lofi_f.tempo_pulse = 0.36;
+        let p_lofi = compute_auto_dsp_profile(&base_req(lofi_f), "headphones");
+        assert_eq!(p_lofi.archetype, "lofi_vintage");
+        assert!(p_lofi.eq_gains[9] <= 0.25, "lofi hiss boost too high: {}", p_lofi.eq_gains[9]);
+
+        let mut solo_f = base_f.clone();
+        solo_f.sub = 0.06;
+        solo_f.bass = 0.12;
+        solo_f.low_mid = 0.22;
+        solo_f.vocal = 0.24;
+        solo_f.crest_factor = 10.5;
+        solo_f.transient_flux = 0.22;
+        solo_f.spectral_flatness = 0.12;
+        solo_f.harmonic_ratio = 0.62;
+        solo_f.tempo_pulse = 0.22;
+        solo_f.stereo_width = 0.32;
+        let p_solo = compute_auto_dsp_profile(&base_req(solo_f), "speakers");
+        assert_eq!(p_solo.archetype, "acoustic_solo");
+
+        let mut jazz_f = base_f.clone();
+        jazz_f.sub = 0.08;
+        jazz_f.bass = 0.14;
+        jazz_f.low_mid = 0.18;
+        jazz_f.vocal = 0.20;
+        jazz_f.crest_factor = 12.2;
+        jazz_f.transient_flux = 0.30;
+        jazz_f.spectral_flatness = 0.16;
+        jazz_f.harmonic_ratio = 0.48;
+        jazz_f.tempo_pulse = 0.44;
+        let p_jazz = compute_auto_dsp_profile(&base_req(jazz_f), "speakers");
+        assert_eq!(p_jazz.archetype, "jazz_live");
+
+        // Audiophile Reference engine zeroes artificial saturation/reverb and respects personal taste.
+        let mut ref_req = base_req(base_f.clone());
+        ref_req.dsp_engine_style = "reference".to_string();
+        let p_ref = compute_auto_dsp_profile(&ref_req, "headphones");
+        assert_eq!(p_ref.sub_punch, 0.0);
+        assert_eq!(p_ref.air_silk, 0.0);
+        assert_eq!(p_ref.ambience, 0.0);
+        assert_eq!(p_ref.side_air_db, 0.0);
+        assert_eq!(p_ref.width, 1.0);
+        assert!(p_ref.eq_gains.iter().all(|&g| g.abs() <= 1.51));
+
+        let mut warm_req = base_req(base_f.clone());
+        warm_req.taste.preset = "warm".to_string();
+        let mut vivid_req = base_req(base_f);
+        vivid_req.taste.preset = "vivid".to_string();
+        let p_warm = compute_auto_dsp_profile(&warm_req, "headphones");
+        let p_vivid = compute_auto_dsp_profile(&vivid_req, "headphones");
+        assert!(p_vivid.eq_gains[9] > p_warm.eq_gains[9] + 1.4);
     }
 }

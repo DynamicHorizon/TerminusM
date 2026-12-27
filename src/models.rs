@@ -615,8 +615,60 @@ pub struct MirFeatures {
     pub vocal_center_contrast: f64,
     #[serde(default)]
     pub vocal_syllabic_mod: f64,
+    #[serde(default)]
+    pub spectral_flatness: f64,
+    #[serde(default)]
+    pub harmonic_ratio: f64,
+    #[serde(default)]
+    pub tempo_pulse: f64,
     pub stereo_width: f64,
     pub sample_confidence: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoEqBand {
+    pub freq: f64,
+    pub gain_db: f64,
+    pub q: f64,
+}
+
+fn default_taste_preset() -> String {
+    "harman".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalTasteProfile {
+    #[serde(default = "default_taste_preset")]
+    pub preset: String,
+    #[serde(default)]
+    pub bass_bias_db: f64,
+    #[serde(default)]
+    pub vocal_bias_db: f64,
+    #[serde(default)]
+    pub treble_tilt_db: f64,
+    #[serde(default)]
+    pub stage_bias: f64,
+    #[serde(default)]
+    pub calibrated: bool,
+}
+
+impl Default for PersonalTasteProfile {
+    fn default() -> Self {
+        Self {
+            preset: default_taste_preset(),
+            bass_bias_db: 0.0,
+            vocal_bias_db: 0.0,
+            treble_tilt_db: 0.0,
+            stage_bias: 0.0,
+            calibrated: false,
+        }
+    }
+}
+
+fn default_dsp_engine_style() -> String {
+    "studio".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -629,6 +681,10 @@ pub struct AutoProfileRequest {
     pub output_mode: String,
     #[serde(default)]
     pub intensity: String,
+    #[serde(default = "default_dsp_engine_style")]
+    pub dsp_engine_style: String,
+    #[serde(default)]
+    pub taste: PersonalTasteProfile,
     #[serde(default)]
     pub track_title: Option<String>,
     #[serde(default)]
@@ -772,6 +828,18 @@ pub struct EngineDspConfig {
     pub spatial_engine: String,
     #[serde(default = "default_spatial_depth")]
     pub spatial_depth: f64,
+    #[serde(default = "default_dsp_engine_style")]
+    pub dsp_engine_style: String,
+    #[serde(default)]
+    pub taste: PersonalTasteProfile,
+    #[serde(default)]
+    pub autoeq_enabled: bool,
+    #[serde(default)]
+    pub autoeq_name: Option<String>,
+    #[serde(default)]
+    pub autoeq_preamp_db: f64,
+    #[serde(default)]
+    pub autoeq_bands: Vec<AutoEqBand>,
     #[serde(default = "default_auto_intensity")]
     pub auto_intensity: String,
     #[serde(default = "default_output_mode")]
@@ -799,6 +867,12 @@ impl Default for EngineDspConfig {
             enhancement_strength: default_enhancement_strength(),
             spatial_engine: default_spatial_engine(),
             spatial_depth: default_spatial_depth(),
+            dsp_engine_style: default_dsp_engine_style(),
+            taste: PersonalTasteProfile::default(),
+            autoeq_enabled: false,
+            autoeq_name: None,
+            autoeq_preamp_db: 0.0,
+            autoeq_bands: Vec::new(),
             auto_intensity: default_auto_intensity(),
             output_mode: default_output_mode(),
             eq_gains: [0.0; 10],
@@ -920,6 +994,10 @@ pub struct EngineStateSnapshot {
     pub dyn_eq_vocal_db: f64,
     #[serde(default)]
     pub dyn_eq_sibilance_db: f64,
+    #[serde(default = "default_dsp_engine_style")]
+    pub dsp_engine_style: String,
+    #[serde(default)]
+    pub autoeq_active: bool,
     pub true_peak_db: f64,
     pub reduction_db: f64,
     pub auto_headroom_db: f64,
@@ -962,6 +1040,8 @@ impl Default for EngineStateSnapshot {
             dyn_eq_mud_db: 0.0,
             dyn_eq_vocal_db: 0.0,
             dyn_eq_sibilance_db: 0.0,
+            dsp_engine_style: default_dsp_engine_style(),
+            autoeq_active: false,
             true_peak_db: -60.0,
             reduction_db: 0.0,
             auto_headroom_db: 0.0,

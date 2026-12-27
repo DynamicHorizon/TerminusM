@@ -560,6 +560,9 @@ pub(crate) struct PreEqMirAnalyzer {
     vocal_env_ring: [f64; 16],
     vocal_env_idx: usize,
     vocal_env_count: usize,
+    flux_ring: [f64; 32],
+    flux_ring_idx: usize,
+    flux_ring_count: usize,
 }
 
 impl PreEqMirAnalyzer {
@@ -606,6 +609,9 @@ impl PreEqMirAnalyzer {
             vocal_env_ring: [0.0; 16],
             vocal_env_idx: 0,
             vocal_env_count: 0,
+            flux_ring: [0.0; 32],
+            flux_ring_idx: 0,
+            flux_ring_count: 0,
         }
     }
 
@@ -624,6 +630,9 @@ impl PreEqMirAnalyzer {
         self.vocal_env_ring = [0.0; 16];
         self.vocal_env_idx = 0;
         self.vocal_env_count = 0;
+        self.flux_ring = [0.0; 32];
+        self.flux_ring_idx = 0;
+        self.flux_ring_count = 0;
     }
 
     fn reset_for_seek(&mut self) {
@@ -638,6 +647,9 @@ impl PreEqMirAnalyzer {
         self.vocal_env_ring = [0.0; 16];
         self.vocal_env_idx = 0;
         self.vocal_env_count = 0;
+        self.flux_ring = [0.0; 32];
+        self.flux_ring_idx = 0;
+        self.flux_ring_count = 0;
     }
 
     fn blend_features(dst: &mut MirFeatures, src: &MirFeatures, alpha: f64, sample_conf: f64) {
@@ -656,6 +668,9 @@ impl PreEqMirAnalyzer {
         dst.vocal_center_contrast =
             dst.vocal_center_contrast * keep + src.vocal_center_contrast * alpha;
         dst.vocal_syllabic_mod = dst.vocal_syllabic_mod * keep + src.vocal_syllabic_mod * alpha;
+        dst.spectral_flatness = dst.spectral_flatness * keep + src.spectral_flatness * alpha;
+        dst.harmonic_ratio = dst.harmonic_ratio * keep + src.harmonic_ratio * alpha;
+        dst.tempo_pulse = dst.tempo_pulse * keep + src.tempo_pulse * alpha;
         dst.stereo_width = dst.stereo_width * keep + src.stereo_width * alpha;
         dst.sample_confidence = sample_conf;
     }
@@ -690,6 +705,9 @@ impl PreEqMirAnalyzer {
         self.vocal_env_ring = [0.0; 16];
         self.vocal_env_idx = 0;
         self.vocal_env_count = 0;
+        self.flux_ring = [0.0; 32];
+        self.flux_ring_idx = 0;
+        self.flux_ring_count = 0;
     }
 
     pub(crate) fn current_features(&self) -> Option<MirFeatures> {
@@ -755,6 +773,9 @@ impl PreEqMirAnalyzer {
         let mut band_total = 0.0_f64;
         let mut vocal_mid = 0.0_f64;
         let mut vocal_side = 0.0_f64;
+        let mut flat_log_sum = 0.0_f64;
+        let mut flat_lin_sum = 0.0_f64;
+        let mut flat_bins = 0usize;
         let half = MIR_FFT_SIZE / 2;
 
         let mut band_idx = 0usize;
@@ -779,6 +800,11 @@ impl PreEqMirAnalyzer {
                 let side_c = (self.buf_l[i] - self.buf_r[i]) * 0.5;
                 vocal_mid += mid_c.norm_sqr();
                 vocal_side += side_c.norm_sqr();
+            }
+            if (300.0..=8000.0).contains(&hz) {
+                flat_log_sum += avg.max(1e-12).ln();
+                flat_lin_sum += avg;
+                flat_bins += 1;
             }
         }
 
@@ -873,6 +899,28 @@ impl PreEqMirAnalyzer {
         let sample_conf = clamp_f64(self.mir_frames as f64 / 28.0, 0.25, 0.98);
         let alpha = if self.mir_frames <= 20 { 0.24 } else { 0.055 };
 
+        let spectral_flatness = if flat_bins > 0 {
+            let geo = (flat_log_sum / flat_bins as f64).exp();
+            let ari = (flat_lin_sum / flat_bins as f64).max(1e-12);
+            clamp_f64(geo / ari, 0.0, 1.0)
+        } else {
+            0.0
+        };
+        let harmonic_ratio = clamp_f64(1.0 - flux * 0.72 - spectral_flatness * 0.38, 0.0, 1.0);
+        self.flux_ring[self.flux_ring_idx] = flux;
+        self.flux_ring_idx = (self.flux_ring_idx + 1) % self.flux_ring.len();
+        if self.flux_ring_count < self.flux_ring.len() {
+            self.flux_ring_count += 1;
+        }
+        let f_n = self.flux_ring_count.max(1) as f64;
+        let mean_flux = self.flux_ring[..self.flux_ring_count].iter().sum::<f64>() / f_n;
+        let active_ratio = self.flux_ring[..self.flux_ring_count]
+            .iter()
+            .filter(|&&v| v > 0.22)
+            .count() as f64
+            / f_n;
+        let tempo_pulse = clamp_f64(mean_flux * 0.85 + active_ratio * 0.42, 0.0, 1.0);
+
         let inst = MirFeatures {
             sub: ratios[0],
             bass: ratios[1],
@@ -887,6 +935,9 @@ impl PreEqMirAnalyzer {
             vocal_mid_ratio,
             vocal_center_contrast,
             vocal_syllabic_mod,
+            spectral_flatness,
+            harmonic_ratio,
+            tempo_pulse,
             stereo_width,
             sample_confidence: sample_conf,
         };
@@ -1230,6 +1281,9 @@ pub struct RustAudioDsp {
 
     // DSP Filter banks & stages
     sub_protect_hpf: StereoBiquad,
+    autoeq_filters: [StereoBiquad; 10],
+    autoeq_count: usize,
+    autoeq_preamp_lin: SmoothedParam,
     eq_filters: [StereoBiquad; 10],
     iso_low_shelf: StereoBiquad,
     iso_high_shelf: StereoBiquad,
@@ -1318,6 +1372,9 @@ impl RustAudioDsp {
             dsp_out_gain: SmoothedParam::new(1.0, sr, 0.025),
             master_lin: SmoothedParam::new(0.85_f64.powf(1.85), sr, 0.015),
             sub_protect_hpf,
+            autoeq_filters: [StereoBiquad::identity(); 10],
+            autoeq_count: 0,
+            autoeq_preamp_lin: SmoothedParam::new(1.0, sr, 0.025),
             eq_filters: [StereoBiquad::identity(); 10],
             iso_low_shelf: StereoBiquad::identity(),
             iso_high_shelf: StereoBiquad::identity(),
@@ -1442,6 +1499,8 @@ impl RustAudioDsp {
                 loudness_db: self.loudness_db,
                 output_mode: self.config.output_mode.clone(),
                 intensity: self.config.auto_intensity.clone(),
+                dsp_engine_style: self.config.dsp_engine_style.clone(),
+                taste: self.config.taste.clone(),
                 track_title: self.track_title.clone(),
                 artist_name: self.artist_name.clone(),
             };
@@ -1495,7 +1554,13 @@ impl RustAudioDsp {
     pub fn set_config(&mut self, next: EngineDspConfig) {
         let mode_changed = next.spatial_mode != self.config.spatial_mode
             || next.auto_intensity != self.config.auto_intensity
-            || next.output_mode != self.config.output_mode;
+            || next.output_mode != self.config.output_mode
+            || next.dsp_engine_style != self.config.dsp_engine_style
+            || next.taste.preset != self.config.taste.preset
+            || (next.taste.bass_bias_db - self.config.taste.bass_bias_db).abs() > 1e-4
+            || (next.taste.vocal_bias_db - self.config.taste.vocal_bias_db).abs() > 1e-4
+            || (next.taste.treble_tilt_db - self.config.taste.treble_tilt_db).abs() > 1e-4
+            || (next.taste.stage_bias - self.config.taste.stage_bias).abs() > 1e-4;
         self.config = next;
         if mode_changed {
             self.pending_archetype = None;
@@ -1504,6 +1569,40 @@ impl RustAudioDsp {
             }
         }
         self.apply_targets(false, 0.03);
+    }
+
+    pub fn dsp_engine_style(&self) -> &str {
+        &self.config.dsp_engine_style
+    }
+
+    pub fn autoeq_active(&self) -> bool {
+        self.config.autoeq_enabled
+            && !self.config.bypassed
+            && self.config.spatial_mode != "direct"
+            && self.autoeq_count > 0
+    }
+
+    fn refresh_autoeq_filters(&mut self) {
+        if !self.config.autoeq_enabled
+            || self.config.bypassed
+            || self.config.spatial_mode == "direct"
+            || self.config.autoeq_bands.is_empty()
+        {
+            self.autoeq_count = 0;
+            self.autoeq_preamp_lin.set_target(1.0, self.sample_rate, 0.025);
+            return;
+        }
+        let n = self.config.autoeq_bands.len().min(10);
+        for (i, band) in self.config.autoeq_bands.iter().take(n).enumerate() {
+            let f = clamp_f64(band.freq, 20.0, 20_000.0);
+            let q = clamp_f64(band.q, 0.25, 12.0);
+            let g = clamp_f64(band.gain_db, -15.0, 15.0);
+            self.autoeq_filters[i].set_peaking(self.sample_rate, f, q, g);
+        }
+        self.autoeq_count = n;
+        let pre = clamp_f64(self.config.autoeq_preamp_db, -15.0, 0.0);
+        self.autoeq_preamp_lin
+            .set_target(db_to_lin(pre), self.sample_rate, 0.025);
     }
 
     pub fn set_master_volume(&mut self, volume: f64, muted: bool) {
@@ -1617,6 +1716,9 @@ impl RustAudioDsp {
                 vocal_mid_ratio: 0.62,
                 vocal_center_contrast: 0.0,
                 vocal_syllabic_mod: 0.0,
+                spectral_flatness: 0.16,
+                harmonic_ratio: 0.60,
+                tempo_pulse: 0.35,
                 stereo_width: 0.38,
                 sample_confidence: 0.30,
             },
@@ -1628,6 +1730,8 @@ impl RustAudioDsp {
             loudness_db: self.loudness_db,
             output_mode: self.config.output_mode.clone(),
             intensity: self.config.auto_intensity.clone(),
+            dsp_engine_style: self.config.dsp_engine_style.clone(),
+            taste: self.config.taste.clone(),
             track_title: self.track_title.clone(),
             artist_name: self.artist_name.clone(),
         };
@@ -1704,6 +1808,8 @@ impl RustAudioDsp {
         let bypassed = self.config.bypassed;
         let is_auto = self.config.spatial_mode == "auto";
         let is_direct = self.config.spatial_mode == "direct";
+        let is_reference = self.config.dsp_engine_style == "reference";
+        self.refresh_autoeq_filters();
 
         self.last_auto_headroom_db = self.compute_auto_headroom_db();
         self.input_trim_lin
@@ -1739,6 +1845,24 @@ impl RustAudioDsp {
         let (width, side_air, sub_punch, air_silk, ambience, pre_delay, crossfeed, sub_hpf) =
             if is_direct {
                 (1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 20.0)
+            } else if is_reference {
+                let hp_cf = if self.config.output_mode == "headphones"
+                    || (self.config.output_mode == "auto"
+                        && self.detected_form_factor == "headphones")
+                {
+                    0.10
+                } else {
+                    0.0
+                };
+                let hpf = if self.config.output_mode == "small_speakers"
+                    || (self.config.output_mode == "auto"
+                        && self.detected_form_factor == "small_speakers")
+                {
+                    58.0
+                } else {
+                    20.0
+                };
+                (1.0, 0.0, 0.0, 0.0, 0.0, 0.0, hp_cf, hpf)
             } else if let Some(p) = auto_p {
                 (
                     p.width,
@@ -1855,18 +1979,29 @@ impl RustAudioDsp {
                 Some(p) => (p.signature.bass, p.signature.vocal),
                 None => (0.45, 0.50),
             };
+            let enh_mode = if is_reference && self.config.enhancement_mode == "auto" {
+                "off"
+            } else {
+                self.config.enhancement_mode.as_str()
+            };
+            let sp_mode = if is_reference && self.config.spatial_engine == "auto" {
+                "off"
+            } else {
+                self.config.spatial_engine.as_str()
+            };
             self.enhancements.configure(
-                &self.config.enhancement_mode,
-                self.config.enhancement_strength,
+                enh_mode,
+                if is_reference {
+                    self.config.enhancement_strength * 0.45
+                } else {
+                    self.config.enhancement_strength
+                },
                 resolved_out,
                 sub_hint,
                 voc_hint,
             );
-            self.spatial3d.configure(
-                &self.config.spatial_engine,
-                self.config.spatial_depth,
-                resolved_out,
-            );
+            self.spatial3d
+                .configure(sp_mode, self.config.spatial_depth, resolved_out);
         }
     }
 
@@ -1964,6 +2099,16 @@ impl RustAudioDsp {
             let (mut l, mut r) = self
                 .sub_protect_hpf
                 .process(raw_l * input_trim, raw_r * input_trim);
+
+            // 2b. Headphone AutoEQ Parametric Filter Bank + Preamp
+            let aeq_pre = self.autoeq_preamp_lin.next();
+            if self.autoeq_count > 0 {
+                l *= aeq_pre;
+                r *= aeq_pre;
+                for i in 0..self.autoeq_count {
+                    (l, r) = self.autoeq_filters[i].process(l, r);
+                }
+            }
 
             // 3. 10-band Parametric EQ
             for eq in &mut self.eq_filters {
@@ -2337,6 +2482,9 @@ mod tests {
                 vocal_mid_ratio: 0.45,
                 vocal_center_contrast: 0.0,
                 vocal_syllabic_mod: 0.0,
+                spectral_flatness: 0.16,
+                harmonic_ratio: 0.48,
+                tempo_pulse: 0.65,
                 stereo_width: 0.50,
                 sample_confidence: 0.92,
             },
@@ -2351,6 +2499,34 @@ mod tests {
         assert_eq!(dsp.prescan_source(), Some("cache"));
         assert_eq!(dsp.measured_lufs(), Some(-10.5));
         let mut buf = sine_stereo(110.0, 48_000.0, 1024, 0.4);
+        dsp.process_interleaved(&mut buf);
+        assert!(buf.iter().all(|s| s.is_finite()));
+    }
+
+    #[test]
+    fn autoeq_and_reference_engine_process_cleanly() {
+        use crate::models::{AutoEqBand, PersonalTasteProfile};
+        let mut dsp = RustAudioDsp::new(48_000, "headphones");
+        let cfg = EngineDspConfig {
+            dsp_engine_style: "reference".to_string(),
+            autoeq_enabled: true,
+            autoeq_name: Some("Test IEM".to_string()),
+            autoeq_preamp_db: -3.0,
+            autoeq_bands: vec![
+                AutoEqBand { freq: 120.0, gain_db: -2.5, q: 1.4 },
+                AutoEqBand { freq: 3200.0, gain_db: 2.0, q: 2.0 },
+            ],
+            taste: PersonalTasteProfile {
+                preset: "warm".to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        dsp.set_config(cfg);
+        assert_eq!(dsp.dsp_engine_style(), "reference");
+        assert!(dsp.autoeq_active());
+        assert_eq!(dsp.spatial_active_label(), "off");
+        let mut buf = sine_stereo(1000.0, 48_000.0, 1024, 0.45);
         dsp.process_interleaved(&mut buf);
         assert!(buf.iter().all(|s| s.is_finite()));
     }

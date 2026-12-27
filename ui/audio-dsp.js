@@ -49,6 +49,51 @@ export const SPATIAL_ENGINE_MODES = [
   { id: "off", label: "Off", desc: "Standard stereo output" },
 ];
 
+export const DSP_ENGINE_STYLES = [
+  { id: "studio", label: "Studio Adaptive (Expressive)" },
+  { id: "reference", label: "Audiophile Reference (Transparent)" },
+];
+
+export const TASTE_PRESETS = [
+  { id: "harman", label: "Harman Balanced", bassBiasDb: 0, vocalBiasDb: 0, trebleTiltDb: 0, stageBias: 0 },
+  { id: "reference", label: "Audiophile Reference", bassBiasDb: -0.8, vocalBiasDb: 0.2, trebleTiltDb: 0.4, stageBias: -0.06 },
+  { id: "warm", label: "Warm Analog", bassBiasDb: 0.9, vocalBiasDb: 0.3, trebleTiltDb: -0.9, stageBias: 0 },
+  { id: "vivid", label: "Vivid / Bass-Forward", bassBiasDb: 1.4, vocalBiasDb: 0.3, trebleTiltDb: 1.0, stageBias: 0.1 },
+  { id: "custom", label: "Custom (Calibrated)", bassBiasDb: 0, vocalBiasDb: 0, trebleTiltDb: 0, stageBias: 0 },
+];
+
+export function parseAutoEqText(rawText, fileName = "AutoEQ Profile") {
+  const lines = String(rawText || "").split(/\r?\n/);
+  let preampDb = 0;
+  const bands = [];
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const preMatch = line.match(/^Preamp:\s*([+-]?\d+(?:\.\d+)?)\s*dB/i);
+    if (preMatch) {
+      preampDb = clamp(Number(preMatch[1]), -15, 0, 0);
+      continue;
+    }
+    const fMatch = line.match(
+      /^Filter\s+\d+:\s*ON\s+(?:PK|LSC|HSC|LP|HP)?\s*Fc\s+(\d+(?:\.\d+)?)\s*Hz\s+Gain\s+([+-]?\d+(?:\.\d+)?)\s*dB\s+Q\s+(\d+(?:\.\d+)?)/i
+    );
+    if (fMatch && bands.length < 10) {
+      const freq = clamp(Number(fMatch[1]), 20, 20000, 1000);
+      const gainDb = clamp(Number(fMatch[2]), -15, 15, 0);
+      const q = clamp(Number(fMatch[3]), 0.25, 12, 1.0);
+      if (Math.abs(gainDb) >= 0.05) {
+        bands.push({ freq, gainDb, q });
+      }
+    }
+  }
+  const cleanName = String(fileName || "AutoEQ Profile")
+    .replace(/\.txt$/i, "")
+    .replace(/[_]+/g, " ")
+    .trim()
+    .slice(0, 48);
+  return { name: cleanName || "AutoEQ Profile", preampDb, bands };
+}
+
 function defaultEngineMode() {
   return typeof window !== "undefined" && window.ipc ? "rust_shared" : "webview";
 }
@@ -208,6 +253,19 @@ function defaultConfig(modeId = "auto") {
     enhancementStrength: 0.65,
     spatialEngine: "auto",
     spatialDepth: 0.6,
+    dspEngineStyle: "studio",
+    taste: {
+      preset: "harman",
+      bassBiasDb: 0,
+      vocalBiasDb: 0,
+      trebleTiltDb: 0,
+      stageBias: 0,
+      calibrated: false,
+    },
+    autoeqEnabled: false,
+    autoeqName: null,
+    autoeqPreampDb: 0,
+    autoeqBands: [],
     autoIntensity: "balanced",
     outputMode: "auto",
     crossfadeSec: 3,
@@ -307,6 +365,31 @@ function loadConfig() {
     )
       ? parsed.spatialEngine
       : "auto";
+    const dspEngineStyle = ["studio", "reference"].includes(parsed.dspEngineStyle)
+      ? parsed.dspEngineStyle
+      : "studio";
+    const rawTaste = parsed.taste || {};
+    const tastePreset = ["harman", "reference", "warm", "vivid", "custom"].includes(rawTaste.preset)
+      ? rawTaste.preset
+      : "harman";
+    const taste = {
+      preset: tastePreset,
+      bassBiasDb: clamp(rawTaste.bassBiasDb, -3, 3, 0),
+      vocalBiasDb: clamp(rawTaste.vocalBiasDb, -2.5, 2.5, 0),
+      trebleTiltDb: clamp(rawTaste.trebleTiltDb, -3, 3, 0),
+      stageBias: clamp(rawTaste.stageBias, -0.25, 0.25, 0),
+      calibrated: Boolean(rawTaste.calibrated),
+    };
+    const autoeqBands = Array.isArray(parsed.autoeqBands)
+      ? parsed.autoeqBands
+          .slice(0, 10)
+          .filter((b) => Number.isFinite(Number(b?.freq)) && Number.isFinite(Number(b?.gainDb)))
+          .map((b) => ({
+            freq: clamp(b.freq, 20, 20000, 1000),
+            gainDb: clamp(b.gainDb, -15, 15, 0),
+            q: clamp(b.q, 0.25, 12, 1.0),
+          }))
+      : [];
     return {
       engineMode,
       spatialMode: mode,
@@ -328,6 +411,12 @@ function loadConfig() {
       enhancementStrength: clamp(parsed.enhancementStrength, 0.0, 1.0, 0.65),
       spatialEngine,
       spatialDepth: clamp(parsed.spatialDepth, 0.0, 1.0, 0.6),
+      dspEngineStyle,
+      taste,
+      autoeqEnabled: Boolean(parsed.autoeqEnabled) && autoeqBands.length > 0,
+      autoeqName: typeof parsed.autoeqName === "string" ? parsed.autoeqName.slice(0, 48) : null,
+      autoeqPreampDb: clamp(parsed.autoeqPreampDb, -15, 0, 0),
+      autoeqBands,
       autoIntensity: intensity,
       outputMode,
       crossfadeSec,
@@ -525,6 +614,8 @@ export class TerminusAudioDSP {
       dynEqMudDb: 0,
       dynEqVocalDb: 0,
       dynEqSibilanceDb: 0,
+      dspEngineStyle: "studio",
+      autoeqActive: false,
       truePeakDb: -60,
       reductionDb: 0,
       autoHeadroomDb: 0,
@@ -568,6 +659,19 @@ export class TerminusAudioDSP {
       enhancementStrength: clamp(c.enhancementStrength, 0.0, 1.0, 0.65),
       spatialEngine: c.spatialEngine || "auto",
       spatialDepth: clamp(c.spatialDepth, 0.0, 1.0, 0.6),
+      dspEngineStyle: c.dspEngineStyle === "reference" ? "reference" : "studio",
+      taste: {
+        preset: c.taste?.preset || "harman",
+        bassBiasDb: clamp(c.taste?.bassBiasDb, -3, 3, 0),
+        vocalBiasDb: clamp(c.taste?.vocalBiasDb, -2.5, 2.5, 0),
+        trebleTiltDb: clamp(c.taste?.trebleTiltDb, -3, 3, 0),
+        stageBias: clamp(c.taste?.stageBias, -0.25, 0.25, 0),
+        calibrated: Boolean(c.taste?.calibrated),
+      },
+      autoeqEnabled: Boolean(c.autoeqEnabled) && Array.isArray(c.autoeqBands) && c.autoeqBands.length > 0,
+      autoeqName: c.autoeqName || null,
+      autoeqPreampDb: clamp(c.autoeqPreampDb, -15, 0, 0),
+      autoeqBands: Array.isArray(c.autoeqBands) ? c.autoeqBands.slice(0, 10) : [],
       autoIntensity: c.autoIntensity || "balanced",
       outputMode: c.outputMode || "auto",
       eqGains: Array.isArray(c.eqGains) && c.eqGains.length === 10
@@ -636,6 +740,8 @@ export class TerminusAudioDSP {
       dynEqMudDb: Number.isFinite(snap.dynEqMudDb) ? Number(snap.dynEqMudDb) : 0,
       dynEqVocalDb: Number.isFinite(snap.dynEqVocalDb) ? Number(snap.dynEqVocalDb) : 0,
       dynEqSibilanceDb: Number.isFinite(snap.dynEqSibilanceDb) ? Number(snap.dynEqSibilanceDb) : 0,
+      dspEngineStyle: snap.dspEngineStyle || "studio",
+      autoeqActive: Boolean(snap.autoeqActive),
       truePeakDb: Number.isFinite(snap.truePeakDb) ? snap.truePeakDb : -60,
       reductionDb: Number.isFinite(snap.reductionDb) ? snap.reductionDb : 0,
       autoHeadroomDb: Number.isFinite(snap.autoHeadroomDb) ? snap.autoHeadroomDb : 0,
@@ -1664,6 +1770,73 @@ export class TerminusAudioDSP {
     if (this.isNativeEngine()) this.syncToNativeEngine(false);
   }
 
+  setDspEngineStyle(style) {
+    if (!["studio", "reference"].includes(style)) return;
+    this.config.dspEngineStyle = style;
+    this.save();
+    if (this.isNativeEngine()) this.syncToNativeEngine(true);
+  }
+
+  setTastePreset(presetId) {
+    const found = TASTE_PRESETS.find((t) => t.id === presetId);
+    if (!found) return;
+    this.config.taste = {
+      preset: found.id,
+      bassBiasDb: found.id === "custom" ? this.config.taste.bassBiasDb : found.bassBiasDb,
+      vocalBiasDb: found.id === "custom" ? this.config.taste.vocalBiasDb : found.vocalBiasDb,
+      trebleTiltDb: found.id === "custom" ? this.config.taste.trebleTiltDb : found.trebleTiltDb,
+      stageBias: found.id === "custom" ? this.config.taste.stageBias : found.stageBias,
+      calibrated: found.id === "custom" ? Boolean(this.config.taste.calibrated) : false,
+    };
+    this.save();
+    if (this.isNativeEngine()) this.syncToNativeEngine(true);
+  }
+
+  setCustomTaste(tasteObj, { persist = true } = {}) {
+    if (!tasteObj) return;
+    this.config.taste = {
+      preset: ["harman", "reference", "warm", "vivid", "custom"].includes(tasteObj.preset)
+        ? tasteObj.preset
+        : "custom",
+      bassBiasDb: clamp(tasteObj.bassBiasDb, -3, 3, 0),
+      vocalBiasDb: clamp(tasteObj.vocalBiasDb, -2.5, 2.5, 0),
+      trebleTiltDb: clamp(tasteObj.trebleTiltDb, -3, 3, 0),
+      stageBias: clamp(tasteObj.stageBias, -0.25, 0.25, 0),
+      calibrated: Boolean(tasteObj.calibrated),
+    };
+    if (persist) this.save();
+    if (this.isNativeEngine()) this.syncToNativeEngine(true);
+  }
+
+  setAutoEq(parsed, enabled = true) {
+    if (!parsed || !Array.isArray(parsed.bands) || parsed.bands.length === 0) return;
+    this.config.autoeqName = String(parsed.name || "AutoEQ Profile").slice(0, 48);
+    this.config.autoeqPreampDb = clamp(parsed.preampDb, -15, 0, 0);
+    this.config.autoeqBands = parsed.bands.slice(0, 10);
+    this.config.autoeqEnabled = Boolean(enabled);
+    this.save();
+    if (this.isNativeEngine()) this.syncToNativeEngine(true);
+  }
+
+  toggleAutoEq(enabled) {
+    if (!this.config.autoeqBands?.length) {
+      this.config.autoeqEnabled = false;
+    } else {
+      this.config.autoeqEnabled = Boolean(enabled);
+    }
+    this.save();
+    if (this.isNativeEngine()) this.syncToNativeEngine(true);
+  }
+
+  clearAutoEq() {
+    this.config.autoeqEnabled = false;
+    this.config.autoeqName = null;
+    this.config.autoeqPreampDb = 0;
+    this.config.autoeqBands = [];
+    this.save();
+    if (this.isNativeEngine()) this.syncToNativeEngine(true);
+  }
+
   promoteAutoToManual() {
     if (this.config.spatialMode !== "auto") return;
     const p = this.activeAutoProfile;
@@ -1769,13 +1942,18 @@ export class TerminusAudioDSP {
 
   getSummaryBadge() {
     if (this.config.bypassed) return "BYPASS";
+    const refPrefix = this.config.dspEngineStyle === "reference" ? "REF · " : "";
     if (this.config.spatialMode === "auto") {
       if (this.activeAutoProfile?.shortLabel) {
-        return `AUTO · ${this.activeAutoProfile.shortLabel}`;
+        return refPrefix
+          ? `REF · ${this.activeAutoProfile.shortLabel}`
+          : `AUTO · ${this.activeAutoProfile.shortLabel}`;
       }
-      return this.currentTrackMeta.videoId ? "AUTO · TUNING" : "AUTO";
+      return this.currentTrackMeta.videoId
+        ? `${refPrefix || "AUTO · "}TUNING`
+        : refPrefix ? "REFERENCE" : "AUTO";
     }
     const preset = SPATIAL_PRESETS[this.config.spatialMode] || SPATIAL_PRESETS.auto;
-    return preset.shortLabel;
+    return `${refPrefix}${preset.shortLabel}`;
   }
 }

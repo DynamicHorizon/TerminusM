@@ -2147,6 +2147,97 @@ html.is-desktop .window-controls {
   width: 120px;
 }
 
+.ear-cal-dialog {
+  width: min(540px, calc(100vw - 32px));
+}
+
+.ear-cal-progress {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+  margin-bottom: 10px;
+}
+
+.ear-cal-bar {
+  flex: 1;
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-inset);
+  overflow: hidden;
+}
+
+.ear-cal-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--accent-hover));
+  transition: width 220ms ease;
+}
+
+.ear-cal-ab-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 14px 0;
+}
+
+.ear-cal-audition-btn {
+  padding: 16px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--rule-strong);
+  background: var(--bg-ground);
+  color: var(--ink-primary);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  transition: border-color 140ms ease, background 140ms ease, transform 120ms ease;
+}
+
+.ear-cal-audition-btn:hover {
+  border-color: var(--accent-border);
+  background: var(--bg-surface-hover);
+}
+
+.ear-cal-audition-btn.is-active {
+  border-color: var(--accent);
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+}
+
+.ear-cal-audition-btn:active {
+  transform: scale(0.98);
+}
+
+.ear-cal-audition-tag {
+  font-family: var(--font-mono);
+  font-size: 1.05rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.ear-cal-audition-sub {
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.ear-cal-vote-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.autoeq-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .auto-sig-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -2228,7 +2319,7 @@ html.is-desktop .window-controls {
 
 .auto-select-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: 12px;
 }
 

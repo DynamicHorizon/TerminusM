@@ -36,7 +36,7 @@ enum EngineCommand {
     Stop,
     Seek(f64),
     Volume { volume: f64, muted: bool },
-    Dsp(EngineDspConfig),
+    Dsp(Box<EngineDspConfig>),
     WasapiMode(WasapiMode),
     Loudness { video_id: String, loudness_db: f64 },
     SetCrossfade(f64),
@@ -237,7 +237,7 @@ impl NativeAudioEngine {
     }
 
     pub fn set_dsp(&self, cfg: EngineDspConfig) {
-        let _ = self.cmd_tx.send(EngineCommand::Dsp(cfg));
+        let _ = self.cmd_tx.send(EngineCommand::Dsp(Box::new(cfg)));
     }
 
     pub fn set_wasapi_mode(&self, mode_str: &str) {
@@ -477,6 +477,8 @@ fn run_engine_worker(
             g.dyn_eq_mud_db = mud_db;
             g.dyn_eq_vocal_db = voc_db;
             g.dyn_eq_sibilance_db = sib_db;
+            g.dsp_engine_style = dsp.dsp_engine_style().to_string();
+            g.autoeq_active = dsp.autoeq_active();
             g.true_peak_db = tp_db;
             g.reduction_db = red_db;
             g.auto_headroom_db = dsp.auto_headroom_db();
@@ -804,7 +806,7 @@ fn run_engine_worker(
                 }
                 EngineCommand::Dsp(cfg) => {
                     output.set_raw_stream(cfg.raw_stream);
-                    dsp.set_config(cfg);
+                    dsp.set_config(*cfg);
                 }
                 EngineCommand::WasapiMode(mode) => {
                     output.set_mode(mode);

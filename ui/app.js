@@ -29,14 +29,17 @@ import {
 import {
   AUTO_INTENSITIES,
   CROSSFADE_OPTIONS,
+  DSP_ENGINE_STYLES,
   ENGINE_MODES,
   ENHANCEMENT_MODES,
   EQ_FREQUENCIES,
   EQ_LABELS,
   EQ_PRESETS,
   OUTPUT_MODES,
+  parseAutoEqText,
   SPATIAL_ENGINE_MODES,
   SPATIAL_PRESETS,
+  TASTE_PRESETS,
   TerminusAudioDSP,
 } from "/audio-dsp.js";
 import {
@@ -48,7 +51,7 @@ import {
   ThemeManager,
 } from "/themes.js";
 
-const APP_VERSION_LABEL = "v1.1.0-beta.2";
+const APP_VERSION_LABEL = "v1.1.0-beta.3";
 const SESSION_STORAGE_KEY = "terminusm_playback_session";
 const MAX_CLIENT_SESSION_QUEUE = 50;
 const themeManager = new ThemeManager();
@@ -2656,6 +2659,204 @@ function formatMeasuredLufsLabel() {
   return tag ? `${lufs.toFixed(1)} LUFS (${tag})` : `${lufs.toFixed(1)} LUFS`;
 }
 
+function formatTasteSummary(taste) {
+  if (!taste) return "Harman Balanced target";
+  if (taste.preset === "harman") return "Harman Balanced · Neutral baseline";
+  const fmt = (v, u = "dB") => `${v > 0 ? "+" : ""}${Number(v || 0).toFixed(1)} ${u}`;
+  const stPct = Math.round(Number(taste.stageBias || 0) * 100);
+  const st = `${stPct > 0 ? "+" : ""}${stPct}%`;
+  const tag = taste.calibrated ? "Calibrated · " : "";
+  return `${tag}Bass ${fmt(taste.bassBiasDb)} · Vocal ${fmt(taste.vocalBiasDb)} · Tilt ${fmt(taste.trebleTiltDb)} · Stage ${st}`;
+}
+
+function openEarCalibrationModal() {
+  const prevTaste = { ...(dsp.config.taste || { preset: "harman", bassBiasDb: 0, vocalBiasDb: 0, trebleTiltDb: 0, stageBias: 0, calibrated: false }) };
+  const rounds = [
+    {
+      title: "Low-End Weight",
+      prompt: "Listen while your track plays — which bass feel sounds more natural to your ears?",
+      a: { bassBiasDb: -0.9, vocalBiasDb: 0, trebleTiltDb: 0, stageBias: 0 },
+      b: { bassBiasDb: 1.5, vocalBiasDb: 0, trebleTiltDb: 0, stageBias: 0 },
+      apply: (choice) => {
+        if (choice === "a") return { bass: -0.8 };
+        if (choice === "b") return { bass: 1.3 };
+        return { bass: 0.0 };
+      },
+    },
+    {
+      title: "Treble & Air",
+      prompt: "Focus on cymbals, acoustics, and brightness — which top end feels right for long listening?",
+      a: { bassBiasDb: 0, vocalBiasDb: 0, trebleTiltDb: -1.2, stageBias: 0 },
+      b: { bassBiasDb: 0, vocalBiasDb: 0, trebleTiltDb: 1.3, stageBias: 0 },
+      apply: (choice) => {
+        if (choice === "a") return { treble: -1.0 };
+        if (choice === "b") return { treble: 1.1 };
+        return { treble: 0.0 };
+      },
+    },
+    {
+      title: "Vocal Presence",
+      prompt: "Notice lead voices and melody instruments — closer forward or relaxed inside the mix?",
+      a: { bassBiasDb: 0, vocalBiasDb: -0.5, trebleTiltDb: 0, stageBias: 0 },
+      b: { bassBiasDb: 0, vocalBiasDb: 1.1, trebleTiltDb: 0, stageBias: 0 },
+      apply: (choice) => {
+        if (choice === "a") return { vocal: -0.5 };
+        if (choice === "b") return { vocal: 1.0 };
+        return { vocal: 0.0 };
+      },
+    },
+    {
+      title: "Soundstage Width",
+      prompt: "Notice stereo openness — tightly focused center or wider surrounding space?",
+      a: { bassBiasDb: 0, vocalBiasDb: 0, trebleTiltDb: 0, stageBias: -0.08 },
+      b: { bassBiasDb: 0, vocalBiasDb: 0, trebleTiltDb: 0, stageBias: 0.14 },
+      apply: (choice) => {
+        if (choice === "a") return { stage: -0.07 };
+        if (choice === "b") return { stage: 0.12 };
+        return { stage: 0.0 };
+      },
+    },
+    {
+      title: "Final Tilt Polish",
+      prompt: "One last blind comparison — smoother warm tilt or crisp lively sparkle?",
+      a: { bassBiasDb: 0.7, vocalBiasDb: 0.2, trebleTiltDb: -0.7, stageBias: 0 },
+      b: { bassBiasDb: 0.5, vocalBiasDb: 0.1, trebleTiltDb: 0.8, stageBias: 0.04 },
+      apply: (choice) => {
+        if (choice === "a") return { bass: 0.4, treble: -0.5 };
+        if (choice === "b") return { bass: 0.2, treble: 0.5, stage: 0.03 };
+        return {};
+      },
+    },
+  ];
+
+  let step = 0;
+  let activeSide = "a";
+  let acc = { bass: 0, vocal: 0, treble: 0, stage: 0 };
+  let committed = false;
+
+  let dlg = document.getElementById("ear-cal-dialog");
+  if (!dlg) {
+    dlg = document.createElement("dialog");
+    dlg.id = "ear-cal-dialog";
+    dlg.className = "auth-dialog ear-cal-dialog";
+    dlg.setAttribute("aria-labelledby", "ear-cal-title");
+    document.body.appendChild(dlg);
+  }
+
+  const previewSide = (side) => {
+    activeSide = side;
+    const r = rounds[step];
+    const delta = side === "a" ? r.a : r.b;
+    dsp.setCustomTaste(
+      {
+        preset: "custom",
+        bassBiasDb: acc.bass + delta.bassBiasDb,
+        vocalBiasDb: acc.vocal + delta.vocalBiasDb,
+        trebleTiltDb: acc.treble + delta.trebleTiltDb,
+        stageBias: acc.stage + delta.stageBias,
+        calibrated: false,
+      },
+      { persist: false }
+    );
+    dlg.querySelectorAll("[data-cal-side]").forEach((btn) => {
+      btn.classList.toggle("is-active", btn.dataset.calSide === side);
+    });
+  };
+
+  const restoreAndClose = () => {
+    if (!committed) {
+      dsp.setCustomTaste(prevTaste, { persist: false });
+    }
+    closeDialogAnimated(dlg);
+  };
+
+  const renderStep = () => {
+    const r = rounds[step];
+    const pct = Math.round(((step + 1) / rounds.length) * 100);
+    dlg.innerHTML = `
+      <div class="auth-header">
+        <div>
+          <h2 id="ear-cal-title">Calibrate to My Ears</h2>
+          <p class="auth-sub">${esc(r.title)} · Round ${step + 1} of ${rounds.length}</p>
+        </div>
+        <button type="button" class="icon-btn" id="close-ear-cal-btn" aria-label="Cancel calibration">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="ear-cal-progress">
+        <div class="ear-cal-bar"><div class="ear-cal-bar-fill" style="width:${pct}%"></div></div>
+        <span>${pct}%</span>
+      </div>
+      <p class="auth-note" style="margin:0">${esc(r.prompt)}</p>
+      <div class="ear-cal-ab-grid">
+        <button type="button" class="ear-cal-audition-btn ${activeSide === "a" ? "is-active" : ""}" data-cal-side="a">
+          <span class="ear-cal-audition-tag">A</span>
+          <span class="ear-cal-audition-sub">Tap to audition live</span>
+        </button>
+        <button type="button" class="ear-cal-audition-btn ${activeSide === "b" ? "is-active" : ""}" data-cal-side="b">
+          <span class="ear-cal-audition-tag">B</span>
+          <span class="ear-cal-audition-sub">Tap to audition live</span>
+        </button>
+      </div>
+      <div class="ear-cal-vote-row">
+        <button type="button" class="btn btn-secondary btn-sm" data-cal-vote="a">Prefer A</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-cal-vote="neutral">Neutral</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-cal-vote="b">Prefer B</button>
+      </div>
+      <p class="sound-helper-note" style="margin-top:12px">Play any song you know well during calibration. Changes apply live and are saved strictly on your PC.</p>
+    `;
+
+    dlg.querySelector("#close-ear-cal-btn")?.addEventListener("click", restoreAndClose);
+    dlg.querySelectorAll("[data-cal-side]").forEach((btn) => {
+      btn.addEventListener("click", () => previewSide(btn.dataset.calSide));
+    });
+    dlg.querySelectorAll("[data-cal-vote]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const delta = r.apply(btn.dataset.calVote);
+        acc.bass += delta.bass || 0;
+        acc.vocal += delta.vocal || 0;
+        acc.treble += delta.treble || 0;
+        acc.stage += delta.stage || 0;
+        if (step + 1 < rounds.length) {
+          step += 1;
+          activeSide = "a";
+          renderStep();
+          previewSide("a");
+        } else {
+          committed = true;
+          const finalTaste = {
+            preset: "custom",
+            bassBiasDb: Math.max(-3, Math.min(3, Number(acc.bass.toFixed(1)))),
+            vocalBiasDb: Math.max(-2.5, Math.min(2.5, Number(acc.vocal.toFixed(1)))),
+            trebleTiltDb: Math.max(-3, Math.min(3, Number(acc.treble.toFixed(1)))),
+            stageBias: Math.max(-0.25, Math.min(0.25, Number(acc.stage.toFixed(2)))),
+            calibrated: true,
+          };
+          dsp.setCustomTaste(finalTaste, { persist: true });
+          closeDialogAnimated(dlg);
+          refreshDspPill();
+          if (state.view === "settings" && state.settingsTab === "audio") {
+            renderSoundView({ animate: false });
+          }
+          toast(`Saved ear profile: ${formatTasteSummary(finalTaste)}`);
+        }
+      });
+    });
+  };
+
+  dlg.onclick = (e) => {
+    if (e.target === dlg) restoreAndClose();
+  };
+  dlg.oncancel = (e) => {
+    e.preventDefault();
+    restoreAndClose();
+  };
+
+  renderStep();
+  previewSide("a");
+  openDialogAnimated(dlg);
+}
+
 function updateAutoSoundSlots(profile) {
   if (state.view !== "settings" || state.settingsTab !== "audio") return;
   const pillEl = document.getElementById("auto-mode-pill");
@@ -2676,9 +2877,10 @@ function updateAutoSoundSlots(profile) {
   const notesEl = document.getElementById("auto-notes-line");
 
   const isAuto = dsp.config.spatialMode === "auto" && !dsp.config.bypassed;
+  const isRef = dsp.config.dspEngineStyle === "reference" && !dsp.config.bypassed;
   if (pillEl) {
-    pillEl.classList.toggle("is-active", isAuto);
-    pillEl.textContent = isAuto ? "SMART AUTO" : "MANUAL";
+    pillEl.classList.toggle("is-active", isAuto || isRef);
+    pillEl.textContent = isRef ? "REFERENCE" : isAuto ? "SMART AUTO" : "MANUAL";
   }
   if (engSel && engSel.value !== dsp.config.engineMode) {
     engSel.value = dsp.config.engineMode;
@@ -2959,6 +3161,16 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
     (item) =>
       `<option value="${item.id}" ${(cfg.spatialEngine || "auto") === item.id ? "selected" : ""}>${esc(item.label)}</option>`
   ).join("");
+  const styleOpts = DSP_ENGINE_STYLES.map(
+    (item) =>
+      `<option value="${item.id}" ${(cfg.dspEngineStyle || "studio") === item.id ? "selected" : ""}>${esc(item.label)}</option>`
+  ).join("");
+  const tasteOpts = TASTE_PRESETS.map(
+    (item) =>
+      `<option value="${item.id}" ${(cfg.taste?.preset || "harman") === item.id ? "selected" : ""}>${esc(item.label)}</option>`
+  ).join("");
+  const hasAutoEq = Array.isArray(cfg.autoeqBands) && cfg.autoeqBands.length > 0;
+  const isRefStyle = (cfg.dspEngineStyle || "studio") === "reference";
   const enhStrengthPct = Math.round((cfg.enhancementStrength ?? 0.65) * 100);
   const spatialDepthPct = Math.round((cfg.spatialDepth ?? 0.6) * 100);
   const spatialAct = dsp.nativeTelemetry?.spatialActive || "off";
@@ -2996,7 +3208,7 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
           <div class="auto-studio-top">
             <div class="auto-studio-identity">
               <div class="auto-badge-row">
-                <span class="auto-mode-pill ${isAuto ? "is-active" : ""}" id="auto-mode-pill">${isAuto ? "SMART AUTO" : "MANUAL"}</span>
+                <span class="auto-mode-pill ${isAuto || isRefStyle ? "is-active" : ""}" id="auto-mode-pill">${isRefStyle && !cfg.bypassed ? "REFERENCE" : isAuto ? "SMART AUTO" : "MANUAL"}</span>
                 <span class="auto-arch-badge" id="auto-arch-badge">${esc(archText)}</span>
                 <span class="auto-conf-badge ${confLocked ? "is-locked" : ""}" id="auto-conf-badge"${showConf ? "" : " hidden"}>${esc(confText)}</span>
                 <span class="auto-output-badge" id="auto-output-badge">${esc(resolveCurrentOutputLabel())}</span>
@@ -3014,6 +3226,10 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
             <label class="auto-select-field">
               <span class="telemetry-label">Audio Engine</span>
               <select class="settings-select" id="dsp-engine-select" aria-label="Audio Engine">${engineOpts}</select>
+            </label>
+            <label class="auto-select-field">
+              <span class="telemetry-label">DSP Philosophy</span>
+              <select class="settings-select" id="dsp-philosophy-select" aria-label="DSP Philosophy">${styleOpts}</select>
             </label>
             <label class="auto-select-field">
               <span class="telemetry-label">Sound Mode</span>
@@ -3088,6 +3304,54 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
                   <span class="dsp-mono-val" id="dsp-spatial-depth-val">${spatialDepthPct}%</span>
                 </label>
               </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="sound-card" aria-label="Personal Sound Profile and Headphone AutoEQ">
+          <div class="sound-card-head">
+            <h2 class="sound-card-title" style="margin:0">Personal Sound Profile &amp; AutoEQ</h2>
+            <span class="version-pill" id="dsp-taste-badge" style="font-size:0.68rem">${esc(String(cfg.taste?.preset || "harman").toUpperCase())} · 100% LOCAL</span>
+          </div>
+          <div class="studio-systems-list">
+            <div class="studio-system-row">
+              <div class="studio-system-head">
+                <div class="studio-system-icon" aria-hidden="true">${ICONS.sliders}</div>
+                <div class="studio-system-meta">
+                  <div class="studio-system-title">Personal taste curve</div>
+                  <div class="studio-system-desc" id="dsp-taste-summary">${esc(formatTasteSummary(cfg.taste))}</div>
+                </div>
+                <div class="studio-system-controls">
+                  <select class="settings-select" id="dsp-taste-select" aria-label="Personal Taste Curve">${tasteOpts}</select>
+                </div>
+              </div>
+              <div class="studio-system-slider-row">
+                <span class="studio-system-hint">Tunes every Auto character around your ears instead of forcing one target curve.</span>
+                <button type="button" class="btn btn-primary btn-sm" id="dsp-ear-calibrate-btn">Calibrate to My Ears (30s)</button>
+              </div>
+            </div>
+
+            <div class="studio-system-row">
+              <div class="studio-system-head">
+                <div class="studio-system-icon" aria-hidden="true">${ICONS.spatial}</div>
+                <div class="studio-system-meta">
+                  <div class="studio-system-title">Headphone AutoEQ ${hasAutoEq ? `<span class="studio-spatial-pill ${cfg.autoeqEnabled ? "is-active" : ""}">${esc(cfg.autoeqName || "AutoEQ")} · ${cfg.autoeqBands.length} bands</span>` : ""}</div>
+                  <div class="studio-system-desc">Import a free Parametric EQ <code>.txt</code> profile from <strong>autoeq.app</strong> for your exact headphone or IEM model.</div>
+                </div>
+                <div class="studio-system-controls autoeq-file-row">
+                  <input type="file" id="dsp-autoeq-file" accept=".txt,text/plain" hidden />
+                  <button type="button" class="btn btn-secondary btn-sm" id="dsp-autoeq-import-btn">Import AutoEQ .txt</button>
+                  ${hasAutoEq ? `<button type="button" class="btn btn-ghost btn-sm" id="dsp-autoeq-clear-btn">Remove</button>` : ""}
+                </div>
+              </div>
+              ${hasAutoEq ? `
+                <div class="studio-system-slider-row">
+                  <span class="dsp-mono-val studio-system-readout">Preamp ${Number(cfg.autoeqPreampDb || 0).toFixed(1)} dB · ${cfg.autoeqBands.length} peaking filters active inside Rust DSP</span>
+                  <label class="switch-row" style="gap:8px;padding:0;border:0;background:transparent">
+                    <span style="font-size:0.78rem">Enable AutoEQ</span>
+                    <input type="checkbox" id="dsp-autoeq-toggle" ${cfg.autoeqEnabled ? "checked" : ""} />
+                  </label>
+                </div>` : ""}
             </div>
           </div>
         </section>
@@ -3285,6 +3549,65 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
     dsp.setOutputMode(e.target.value);
     const outEl = document.getElementById("auto-output-badge");
     if (outEl) outEl.textContent = resolveCurrentOutputLabel();
+  });
+
+  document.getElementById("dsp-philosophy-select")?.addEventListener("change", (e) => {
+    dsp.setDspEngineStyle(e.target.value);
+    refreshDspPill();
+    renderSoundView({ animate: false });
+    toast(
+      e.target.value === "reference"
+        ? "Audiophile Reference Engine: minimal-coloration mastering active."
+        : "Studio Adaptive Engine: expressive mastering active."
+    );
+  });
+
+  document.getElementById("dsp-taste-select")?.addEventListener("change", (e) => {
+    dsp.setTastePreset(e.target.value);
+    const sumEl = document.getElementById("dsp-taste-summary");
+    if (sumEl) sumEl.textContent = formatTasteSummary(dsp.config.taste);
+    const badgeEl = document.getElementById("dsp-taste-badge");
+    if (badgeEl) badgeEl.textContent = `${String(dsp.config.taste?.preset || "harman").toUpperCase()} · 100% LOCAL`;
+    toast(`Taste curve: ${e.target.selectedOptions?.[0]?.textContent || e.target.value}`);
+  });
+
+  document.getElementById("dsp-ear-calibrate-btn")?.addEventListener("click", () => {
+    openEarCalibrationModal();
+  });
+
+  document.getElementById("dsp-autoeq-import-btn")?.addEventListener("click", () => {
+    document.getElementById("dsp-autoeq-file")?.click();
+  });
+
+  document.getElementById("dsp-autoeq-file")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseAutoEqText(text, file.name);
+      if (!parsed.bands.length) {
+        toast("No Parametric EQ filters found in that .txt file.", true);
+        return;
+      }
+      dsp.setAutoEq(parsed, true);
+      toast(`Loaded AutoEQ "${parsed.name}" (${parsed.bands.length} bands).`);
+      renderSoundView({ animate: false });
+    } catch (err) {
+      toast(err.message || "Failed to read AutoEQ file.", true);
+    } finally {
+      e.target.value = "";
+    }
+  });
+
+  document.getElementById("dsp-autoeq-toggle")?.addEventListener("change", (e) => {
+    dsp.toggleAutoEq(e.target.checked);
+    renderSoundView({ animate: false });
+  });
+
+  document.getElementById("dsp-autoeq-clear-btn")?.addEventListener("click", () => {
+    dsp.clearAutoEq();
+    toast("Removed AutoEQ profile.");
+    renderSoundView({ animate: false });
   });
 
   document.getElementById("dsp-enhancement-select")?.addEventListener("change", (e) => {
