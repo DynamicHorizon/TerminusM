@@ -6,7 +6,7 @@ use std::f64::consts::PI;
 use std::fs::File;
 use std::path::Path;
 
-pub const PRESCAN_SCHEMA_VERSION: u32 = 1;
+pub const PRESCAN_SCHEMA_VERSION: u32 = 2;
 const ABSOLUTE_GATE_LUFS: f64 = -70.0;
 const RELATIVE_GATE_OFFSET_LU: f64 = -10.0;
 const MAX_PRESCAN_SEC: f64 = 10.5;

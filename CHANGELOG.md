@@ -3,6 +3,13 @@
 All notable changes to **TerminusM** are documented here.
 GitHub Releases use the `### New Features`, `### Improvements`, and `### Bug Fixes` headings so the in-app updater renders structured changelogs automatically.
 
+## [1.1.0-beta.2] - 2026-12-27
+
+### Bug Fixes
+- Fixed **Restart & Apply** closing without reopening by adding `JOB_OBJECT_LIMIT_BREAKAWAY_OK` and `CREATE_BREAKAWAY_FROM_JOB` on the relaunched process.
+- Fixed pure instrumental tracks (acoustic guitar/banjo/piano/OSTs) being misclassified as **Vocal · Crisp Focus** by gating vocal score on centeredness, vocal-vs-fullband center contrast, and syllabic modulation, plus adding an **Acoustic · Organic Stage** character and refreshing cached track signatures (`v2`).
+- Fixed archetype hysteresis keeping the previous label while displaying the next character's name in the notes line.
+
 ## [1.1.0-beta.1] - 2026-12-27
 
 ### New Features

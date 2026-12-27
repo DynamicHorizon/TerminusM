@@ -1099,10 +1099,7 @@ impl AppUpdater {
         let _ = db.set_pref("whats_new_notes", staged.release_notes.as_deref());
         let _ = std::fs::remove_file(&staged.path);
 
-        let mut cmd = std::process::Command::new(&current_exe);
-        cmd.arg("--wait-pid").arg(std::process::id().to_string());
-        cmd.spawn()
-            .map_err(|e| format!("Update applied, but failed to restart app: {e}"))?;
+        spawn_restarted_app(&current_exe)?;
 
         let version = staged.version.clone();
         if let Ok(mut g) = self.state.write() {
@@ -1110,6 +1107,44 @@ impl AppUpdater {
             g.message = format!("Restarting into TerminusM v{version}…");
         }
         Ok(version)
+    }
+}
+
+fn spawn_restarted_app(current_exe: &Path) -> Result<(), String> {
+    let pid = std::process::id().to_string();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+        let mut cmd = std::process::Command::new(current_exe);
+        cmd.arg("--wait-pid")
+            .arg(&pid)
+            .creation_flags(CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+        if cmd.spawn().is_ok() {
+            return Ok(());
+        }
+
+        // Fallback if parent host job restricts breakaway
+        let mut fallback = std::process::Command::new(current_exe);
+        fallback
+            .arg("--wait-pid")
+            .arg(&pid)
+            .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+        fallback
+            .spawn()
+            .map_err(|e| format!("Update applied, but failed to restart app: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = std::process::Command::new(current_exe);
+        cmd.arg("--wait-pid").arg(&pid);
+        cmd.spawn()
+            .map_err(|e| format!("Update applied, but failed to restart app: {e}"))?;
+        Ok(())
     }
 }
 

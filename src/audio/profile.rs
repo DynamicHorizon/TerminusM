@@ -32,6 +32,36 @@ fn intensity_multiplier(intensity: &str) -> f64 {
     }
 }
 
+fn is_likely_instrumental_title(title: Option<&str>) -> bool {
+    let Some(raw) = title else {
+        return false;
+    };
+    let lower = raw.to_ascii_lowercase();
+    const KEYWORDS: &[&str] = &[
+        "instrumental",
+        "karaoke",
+        "off vocal",
+        "no vocal",
+        "soundtrack",
+        " ost",
+        "(ost",
+        "[ost",
+        "symphony",
+        "concerto",
+        "nocturne",
+        "prelude",
+        "sonata",
+        "lofi",
+        "lo-fi",
+        "backing track",
+        "piano ver",
+        "guitar ver",
+        "outer wilds",
+    ];
+    KEYWORDS.iter().any(|kw| lower.contains(kw))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn describe_acoustic_character(
     sub_bass: f64,
     vocal_focus: f64,
@@ -40,6 +70,8 @@ fn describe_acoustic_character(
     density: f64,
     brightness: f64,
     darkness: f64,
+    organic_mid: f64,
+    stereo: f64,
 ) -> (&'static str, &'static str, &'static str) {
     if sub_bass >= 0.54 && energy >= 0.50 {
         ("high_energy_sub", "High-Energy · Deep Sub", "DEEP ENERGY")
@@ -49,6 +81,8 @@ fn describe_acoustic_character(
         ("vocal_cinematic", "Vocal · Cinematic", "VOCAL OPEN")
     } else if vocal_focus >= 0.64 {
         ("vocal_forward", "Vocal · Crisp Focus", "VOCAL FOCUS")
+    } else if vocal_focus < 0.56 && sub_bass < 0.42 && organic_mid >= 0.38 && stereo >= 0.42 {
+        ("acoustic_instrumental", "Acoustic · Organic Stage", "ACOUSTIC")
     } else if energy >= 0.54 && density >= 0.48 {
         ("dense_drive", "Dense · Open Drive", "OPEN DRIVE")
     } else if energy >= 0.50 {
@@ -88,16 +122,28 @@ pub fn compute_auto_dsp_profile(
     // Orthogonal continuous acoustic axes (genre-free).
     let sub_bass = clamp((sub * 1.15 + bass * 0.95) * 1.1, 0.0, 1.0);
     let low_mid_excess = clamp((low_mid - 0.16) / 0.16, 0.0, 1.0);
-    let vocal_focus = clamp(
-        vocal_mid_ratio * 0.62 + (vocal + presence * 0.65) * 0.55,
+    let mid_share = clamp((vocal + presence * 0.55 - 0.22) / 0.24, 0.0, 1.0);
+    let center_gate = clamp((vocal_mid_ratio - 0.52) / 0.36, 0.0, 1.0);
+    let contrast_term = clamp((f.vocal_center_contrast + 0.02) / 0.20, 0.0, 1.0);
+    let mod_term = clamp((f.vocal_syllabic_mod - 0.18) / 0.35, 0.0, 1.0);
+    let mut vocal_focus = clamp(
+        mid_share * (0.35 + 0.65 * center_gate) * (0.78 + 0.22 * contrast_term + 0.16 * mod_term),
         0.0,
         1.0,
     );
+    // Dampen centered/mono instrumentals that lack center-vocal contrast & syllabic phrasing.
+    if f.vocal_center_contrast < 0.03 && f.vocal_syllabic_mod > 0.0 && f.vocal_syllabic_mod < 0.24 {
+        vocal_focus *= 0.76;
+    }
+    if is_likely_instrumental_title(req.track_title.as_deref()) && vocal_focus < 0.84 {
+        vocal_focus *= 0.68;
+    }
     let dynamics = clamp((crest - 4.0) / 14.0, 0.0, 1.0);
     let energy = clamp(flux * 0.58 + (1.0 - dynamics) * 0.42, 0.0, 1.0);
     let darkness = clamp((-tilt - 3.8) / 5.2, 0.0, 1.0);
     let brightness = clamp((brilliance + air * 1.4) * 3.5, 0.0, 1.0);
     let density = clamp((low_mid + vocal * 0.65 + presence * 0.75) * 1.05, 0.0, 1.0);
+    let organic_mid = vocal + low_mid;
 
     let (arch_id, label, short_label) = describe_acoustic_character(
         sub_bass,
@@ -107,6 +153,8 @@ pub fn compute_auto_dsp_profile(
         density,
         brightness,
         darkness,
+        organic_mid,
+        stereo,
     );
 
     // 10-band continuous EQ: [32, 64, 125, 250, 500, 1k, 2k, 4k, 8k, 16k]
@@ -287,6 +335,8 @@ mod tests {
             crest_factor: 13.0,
             transient_flux: 0.18,
             vocal_mid_ratio: 0.86,
+            vocal_center_contrast: 0.16,
+            vocal_syllabic_mod: 0.38,
             stereo_width: 0.38,
             sample_confidence: 0.9,
         });
@@ -313,6 +363,8 @@ mod tests {
             crest_factor: 6.5,
             transient_flux: 0.78,
             vocal_mid_ratio: 0.32,
+            vocal_center_contrast: 0.0,
+            vocal_syllabic_mod: 0.0,
             stereo_width: 0.50,
             sample_confidence: 0.95,
         });
@@ -341,6 +393,8 @@ mod tests {
             crest_factor: 5.5,
             transient_flux: 0.70,
             vocal_mid_ratio: 0.45,
+            vocal_center_contrast: 0.0,
+            vocal_syllabic_mod: 0.0,
             stereo_width: 0.46,
             sample_confidence: 0.9,
         });
@@ -366,6 +420,8 @@ mod tests {
             crest_factor: 8.0,
             transient_flux: 0.55,
             vocal_mid_ratio: 0.5,
+            vocal_center_contrast: 0.0,
+            vocal_syllabic_mod: 0.0,
             stereo_width: 0.4,
             sample_confidence: 0.9,
         };
@@ -395,6 +451,8 @@ mod tests {
             crest_factor: 10.0,
             transient_flux: 0.3,
             vocal_mid_ratio: 0.6,
+            vocal_center_contrast: 0.0,
+            vocal_syllabic_mod: 0.0,
             stereo_width: 0.4,
             sample_confidence: 0.9,
         };
@@ -430,6 +488,8 @@ mod tests {
             crest_factor: 11.5,
             transient_flux: 0.28,
             vocal_mid_ratio: 0.40,
+            vocal_center_contrast: 0.0,
+            vocal_syllabic_mod: 0.0,
             stereo_width: 0.42,
             sample_confidence: 0.9,
         });
@@ -449,6 +509,8 @@ mod tests {
             crest_factor: 11.0,
             transient_flux: 0.30,
             vocal_mid_ratio: 0.45,
+            vocal_center_contrast: 0.0,
+            vocal_syllabic_mod: 0.0,
             stereo_width: 0.48,
             sample_confidence: 0.9,
         });
@@ -468,10 +530,49 @@ mod tests {
             crest_factor: 10.2,
             transient_flux: 0.25,
             vocal_mid_ratio: 0.42,
+            vocal_center_contrast: 0.0,
+            vocal_syllabic_mod: 0.0,
             stereo_width: 0.38,
             sample_confidence: 0.9,
         });
         let p_neutral = compute_auto_dsp_profile(&neutral, "speakers");
         assert!(p_sub.confidence > p_neutral.confidence);
+    }
+
+    #[test]
+    fn instrumental_acoustic_ost_is_not_misclassified_as_vocal() {
+        // Simulates a pure acoustic guitar/banjo/strings OST (e.g. Outer Wilds).
+        let req = base_req(MirFeatures {
+            sub: 0.08,
+            bass: 0.14,
+            low_mid: 0.20,
+            vocal: 0.24,
+            presence: 0.14,
+            brilliance: 0.12,
+            air: 0.08,
+            spectral_tilt: -3.8,
+            crest_factor: 11.2,
+            transient_flux: 0.34,
+            vocal_mid_ratio: 0.58,
+            vocal_center_contrast: 0.01,
+            vocal_syllabic_mod: 0.16,
+            stereo_width: 0.62,
+            sample_confidence: 0.92,
+        });
+        let profile = compute_auto_dsp_profile(&req, "speakers");
+        assert_ne!(profile.archetype, "vocal_forward");
+        assert_ne!(profile.archetype, "vocal_cinematic");
+        assert!(profile.signature.vocal < 0.45, "vocal={}", profile.signature.vocal);
+        assert_eq!(profile.archetype, "acoustic_instrumental");
+        assert_eq!(profile.short_label, "ACOUSTIC");
+
+        // Even a narrow/mono-ish acoustic instrumental must not trigger Vocal Focus.
+        let mut mono_inst = req;
+        mono_inst.features.vocal_mid_ratio = 0.85;
+        mono_inst.features.vocal = 0.28;
+        let p_mono = compute_auto_dsp_profile(&mono_inst, "speakers");
+        assert_ne!(p_mono.archetype, "vocal_forward");
+        assert_ne!(p_mono.archetype, "vocal_cinematic");
+        assert!(p_mono.signature.vocal < 0.45, "mono_vocal={}", p_mono.signature.vocal);
     }
 }

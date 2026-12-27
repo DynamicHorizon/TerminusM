@@ -48,7 +48,7 @@ import {
   ThemeManager,
 } from "/themes.js";
 
-const APP_VERSION_LABEL = "v1.1.0-beta.1";
+const APP_VERSION_LABEL = "v1.1.0-beta.2";
 const SESSION_STORAGE_KEY = "terminusm_playback_session";
 const MAX_CLIENT_SESSION_QUEUE = 50;
 const themeManager = new ThemeManager();

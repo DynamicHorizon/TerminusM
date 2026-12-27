@@ -611,6 +611,10 @@ pub struct MirFeatures {
     pub crest_factor: f64,
     pub transient_flux: f64,
     pub vocal_mid_ratio: f64,
+    #[serde(default)]
+    pub vocal_center_contrast: f64,
+    #[serde(default)]
+    pub vocal_syllabic_mod: f64,
     pub stereo_width: f64,
     pub sample_confidence: f64,
 }

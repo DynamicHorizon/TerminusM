@@ -557,6 +557,9 @@ pub(crate) struct PreEqMirAnalyzer {
     has_prev_flux: bool,
     drift_frames: u32,
     frames_since_shift: u32,
+    vocal_env_ring: [f64; 16],
+    vocal_env_idx: usize,
+    vocal_env_count: usize,
 }
 
 impl PreEqMirAnalyzer {
@@ -600,6 +603,9 @@ impl PreEqMirAnalyzer {
             has_prev_flux: false,
             drift_frames: 0,
             frames_since_shift: 0,
+            vocal_env_ring: [0.0; 16],
+            vocal_env_idx: 0,
+            vocal_env_count: 0,
         }
     }
 
@@ -615,6 +621,9 @@ impl PreEqMirAnalyzer {
         self.has_prev_flux = false;
         self.drift_frames = 0;
         self.frames_since_shift = 0;
+        self.vocal_env_ring = [0.0; 16];
+        self.vocal_env_idx = 0;
+        self.vocal_env_count = 0;
     }
 
     fn reset_for_seek(&mut self) {
@@ -626,6 +635,9 @@ impl PreEqMirAnalyzer {
         self.has_prev_flux = false;
         self.drift_frames = 0;
         self.frames_since_shift = 0;
+        self.vocal_env_ring = [0.0; 16];
+        self.vocal_env_idx = 0;
+        self.vocal_env_count = 0;
     }
 
     fn blend_features(dst: &mut MirFeatures, src: &MirFeatures, alpha: f64, sample_conf: f64) {
@@ -641,6 +653,9 @@ impl PreEqMirAnalyzer {
         dst.crest_factor = dst.crest_factor * keep + src.crest_factor * alpha;
         dst.transient_flux = dst.transient_flux * keep + src.transient_flux * alpha;
         dst.vocal_mid_ratio = dst.vocal_mid_ratio * keep + src.vocal_mid_ratio * alpha;
+        dst.vocal_center_contrast =
+            dst.vocal_center_contrast * keep + src.vocal_center_contrast * alpha;
+        dst.vocal_syllabic_mod = dst.vocal_syllabic_mod * keep + src.vocal_syllabic_mod * alpha;
         dst.stereo_width = dst.stereo_width * keep + src.stereo_width * alpha;
         dst.sample_confidence = sample_conf;
     }
@@ -672,6 +687,9 @@ impl PreEqMirAnalyzer {
         self.mir_frames = 32;
         self.drift_frames = 0;
         self.frames_since_shift = 0;
+        self.vocal_env_ring = [0.0; 16];
+        self.vocal_env_idx = 0;
+        self.vocal_env_count = 0;
     }
 
     pub(crate) fn current_features(&self) -> Option<MirFeatures> {
@@ -818,6 +836,37 @@ impl PreEqMirAnalyzer {
         let flux = clamp_f64(spec_flux * 0.65 + onset_punch * 0.55, 0.0, 1.0);
 
         let vocal_mid_ratio = clamp_f64(vocal_mid / (vocal_mid + vocal_side).max(1e-12), 0.0, 1.0);
+        let full_mid_ratio = clamp_f64(sum_sq_m / (sum_sq_m + sum_sq_s).max(1e-7), 0.0, 1.0);
+        let vocal_center_contrast = clamp_f64(vocal_mid_ratio - full_mid_ratio, -0.5, 0.5);
+
+        let v_rms = (vocal_mid * win_norm_sq).sqrt();
+        self.vocal_env_ring[self.vocal_env_idx] = v_rms;
+        self.vocal_env_idx = (self.vocal_env_idx + 1) % self.vocal_env_ring.len();
+        if self.vocal_env_count < self.vocal_env_ring.len() {
+            self.vocal_env_count += 1;
+        }
+        let mut vocal_syllabic_mod = 0.0_f64;
+        if self.vocal_env_count >= 6 {
+            let n = self.vocal_env_count as f64;
+            let mean = self.vocal_env_ring[..self.vocal_env_count].iter().sum::<f64>() / n;
+            if mean > 1e-5 {
+                let var = self.vocal_env_ring[..self.vocal_env_count]
+                    .iter()
+                    .map(|&v| {
+                        let d = v - mean;
+                        d * d
+                    })
+                    .sum::<f64>()
+                    / n;
+                let cv = var.sqrt() / mean;
+                let mut m = clamp_f64(cv * 1.4, 0.0, 1.0);
+                // Sharp plucked/percussive bursts are not smooth syllabic singing.
+                if onset_punch > 0.55 {
+                    m *= 0.65;
+                }
+                vocal_syllabic_mod = m;
+            }
+        }
 
         self.mir_frames += 1;
         self.frames_since_shift = self.frames_since_shift.saturating_add(1);
@@ -836,6 +885,8 @@ impl PreEqMirAnalyzer {
             crest_factor: crest_db,
             transient_flux: flux,
             vocal_mid_ratio,
+            vocal_center_contrast,
+            vocal_syllabic_mod,
             stereo_width,
             sample_confidence: sample_conf,
         };
@@ -1564,6 +1615,8 @@ impl RustAudioDsp {
                 crest_factor: 9.5,
                 transient_flux: 0.32,
                 vocal_mid_ratio: 0.62,
+                vocal_center_contrast: 0.0,
+                vocal_syllabic_mod: 0.0,
                 stereo_width: 0.38,
                 sample_confidence: 0.30,
             },
@@ -1595,6 +1648,11 @@ impl RustAudioDsp {
                         blended.archetype = prev.archetype.clone();
                         blended.label = prev.label.clone();
                         blended.short_label = prev.short_label.clone();
+                        if let Some(first_note) = blended.notes.first_mut() {
+                            if first_note.starts_with("Character: ") {
+                                *first_note = format!("Character: {}", prev.label);
+                            }
+                        }
                     }
                 } else {
                     self.pending_archetype = None;
@@ -2277,6 +2335,8 @@ mod tests {
                 crest_factor: 7.5,
                 transient_flux: 0.62,
                 vocal_mid_ratio: 0.45,
+                vocal_center_contrast: 0.0,
+                vocal_syllabic_mod: 0.0,
                 stereo_width: 0.50,
                 sample_confidence: 0.92,
             },

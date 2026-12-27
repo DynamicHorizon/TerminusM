@@ -1310,6 +1310,8 @@ mod tests {
                 crest_factor: 8.5,
                 transient_flux: 0.45,
                 vocal_mid_ratio: 0.55,
+                vocal_center_contrast: 0.08,
+                vocal_syllabic_mod: 0.30,
                 stereo_width: 0.42,
                 sample_confidence: 0.92,
             },
