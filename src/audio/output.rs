@@ -37,6 +37,9 @@ pub struct WasapiOutputStatus {
     pub is_float: bool,
     pub device_name: String,
     pub form_factor: String,
+    pub raw_stream_requested: bool,
+    pub raw_stream_active: bool,
+    pub windows_effects_active: usize,
     pub fallback_note: Option<String>,
 }
 
@@ -51,6 +54,9 @@ impl Default for WasapiOutputStatus {
             is_float: true,
             device_name: info.device_name,
             form_factor: info.form_factor,
+            raw_stream_requested: true,
+            raw_stream_active: false,
+            windows_effects_active: 0,
             fallback_note: None,
         }
     }
@@ -64,6 +70,7 @@ pub struct WasapiOutput {
     shutdown: Arc<AtomicBool>,
     desired_mode: Arc<Mutex<WasapiMode>>,
     desired_rate: Arc<AtomicU64>,
+    raw_stream: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -79,6 +86,7 @@ impl WasapiOutput {
         let shutdown = Arc::new(AtomicBool::new(false));
         let desired_mode = Arc::new(Mutex::new(initial_mode));
         let desired_rate = Arc::new(AtomicU64::new(48000));
+        let raw_stream = Arc::new(AtomicBool::new(true));
 
         let st_c = Arc::clone(&status);
         let gen_c = Arc::clone(&reconfig_gen);
@@ -87,14 +95,19 @@ impl WasapiOutput {
         let shut_c = Arc::clone(&shutdown);
         let mode_c = Arc::clone(&desired_mode);
         let rate_c = Arc::clone(&desired_rate);
+        let raw_c = Arc::clone(&raw_stream);
 
         let thread = std::thread::Builder::new()
             .name("terminusm-wasapi".to_string())
             .spawn(move || {
                 #[cfg(windows)]
-                run_wasapi_thread(consumer, st_c, gen_c, act_c, flush_c, shut_c, mode_c, rate_c);
+                run_wasapi_thread(
+                    consumer, st_c, gen_c, act_c, flush_c, shut_c, mode_c, rate_c, raw_c,
+                );
                 #[cfg(not(windows))]
-                run_stub_thread(consumer, st_c, gen_c, act_c, flush_c, shut_c, mode_c, rate_c);
+                run_stub_thread(
+                    consumer, st_c, gen_c, act_c, flush_c, shut_c, mode_c, rate_c, raw_c,
+                );
             })
             .expect("spawn wasapi output thread");
 
@@ -106,6 +119,7 @@ impl WasapiOutput {
             shutdown,
             desired_mode,
             desired_rate,
+            raw_stream,
             thread: Some(thread),
         }
     }
@@ -124,6 +138,13 @@ impl WasapiOutput {
         }
         if let Ok(mut st) = self.status.lock() {
             st.requested_mode = mode.as_str().to_string();
+        }
+    }
+
+    pub fn set_raw_stream(&self, enabled: bool) {
+        self.raw_stream.store(enabled, Ordering::Release);
+        if let Ok(mut st) = self.status.lock() {
+            st.raw_stream_requested = enabled;
         }
     }
 
@@ -155,6 +176,7 @@ impl Drop for WasapiOutput {
 }
 
 #[cfg(not(windows))]
+#[allow(clippy::too_many_arguments)]
 fn run_stub_thread(
     mut consumer: HeapCons<f32>,
     status: Arc<Mutex<WasapiOutputStatus>>,
@@ -164,6 +186,7 @@ fn run_stub_thread(
     shutdown: Arc<AtomicBool>,
     _desired_mode: Arc<Mutex<WasapiMode>>,
     _desired_rate: Arc<AtomicU64>,
+    _raw_stream: Arc<AtomicBool>,
 ) {
     if let Ok(mut st) = status.lock() {
         st.active_mode = "unavailable".to_string();
@@ -259,6 +282,7 @@ fn encode_stereo_frames(
 fn open_wasapi_client(
     mode: WasapiMode,
     desired_rate: u32,
+    want_raw: bool,
 ) -> Result<(wasapi::AudioClient, wasapi::AudioRenderClient, wasapi::Handle, PcmFormat, WasapiOutputStatus), String> {
     use wasapi::{DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
 
@@ -305,6 +329,9 @@ fn open_wasapi_client(
                             is_float: matches!(stype, SampleType::Float),
                             device_name: dev_info.device_name,
                             form_factor: dev_info.form_factor,
+                            raw_stream_requested: want_raw,
+                            raw_stream_active: true,
+                            windows_effects_active: 0,
                             fallback_note: None,
                         };
                         return Ok((client, render, ev, pcm_fmt, status));
@@ -319,7 +346,7 @@ fn open_wasapi_client(
             }
         }
         // Fallback cleanly to Shared Mode
-        let (c, r, ev, pf, mut st) = open_wasapi_shared(client, dev_info)?;
+        let (c, r, ev, pf, mut st) = open_wasapi_shared(&device, client, dev_info, want_raw)?;
         st.requested_mode = "exclusive".to_string();
         st.fallback_note = Some(if last_err.is_empty() {
             "Device rejected Exclusive format; fell back to Shared Mode".to_string()
@@ -329,33 +356,101 @@ fn open_wasapi_client(
         return Ok((c, r, ev, pf, st));
     }
 
-    open_wasapi_shared(client, dev_info)
+    open_wasapi_shared(&device, client, dev_info, want_raw)
+}
+
+#[cfg(windows)]
+fn count_active_windows_effects(client: &wasapi::AudioClient) -> usize {
+    client
+        .get_audio_effects_manager()
+        .ok()
+        .and_then(|mgr| mgr.get_audio_effects().ok().flatten())
+        .map(|list| {
+            list.iter()
+                .filter(|e| e.state.0 == windows::Win32::Media::Audio::AUDIO_EFFECT_STATE_ON.0)
+                .count()
+        })
+        .unwrap_or(0)
 }
 
 #[cfg(windows)]
 fn open_wasapi_shared(
+    device: &wasapi::Device,
     mut client: wasapi::AudioClient,
     dev_info: crate::models::OutputDeviceInfo,
+    want_raw: bool,
 ) -> Result<(wasapi::AudioClient, wasapi::AudioRenderClient, wasapi::Handle, PcmFormat, WasapiOutputStatus), String> {
-    use wasapi::{Direction, SampleType, StreamMode};
+    use wasapi::{AudioClientProperties, Direction, SampleType, StreamCategory, StreamMode, StreamOption};
+
+    let mut raw_active = false;
+    let mut fallback_note: Option<String> = None;
+
+    if want_raw {
+        let props = AudioClientProperties::new()
+            .set_category(StreamCategory::Media)
+            .set_option(StreamOption::Raw);
+        if client.set_properties(props).is_ok() {
+            raw_active = true;
+        } else {
+            fallback_note =
+                Some("Driver does not support RAW stream; using standard Shared Mode".to_string());
+            let _ = client.set_properties(
+                AudioClientProperties::new().set_category(StreamCategory::Media),
+            );
+        }
+    } else {
+        let _ = client
+            .set_properties(AudioClientProperties::new().set_category(StreamCategory::Media));
+    }
 
     let mix_fmt = client
         .get_mixformat()
         .map_err(|e| format!("GetMixFormat: {e}"))?;
-    let sample_rate = mix_fmt.get_samplespersec();
+    let mut sample_rate = mix_fmt.get_samplespersec();
     let wf = wasapi::WaveFormat::new(32, 32, SampleType::Float, sample_rate as usize, 2, None);
 
-    client
-        .initialize_client(
-            &wf,
-            Direction::Render,
-            StreamMode::EventsShared {
-                autoconvert: true,
-                buffer_duration_hns: 400_000,
-            },
-            None,
-        )
-        .map_err(|e| format!("Shared init: {e}"))?;
+    let init_res = client.initialize_client(
+        &wf,
+        Direction::Render,
+        StreamMode::EventsShared {
+            autoconvert: true,
+            buffer_duration_hns: 400_000,
+        },
+        None,
+    );
+
+    if init_res.is_err() && raw_active {
+        // Fresh IAudioClient required after a failed initialize attempt on Windows.
+        client = device
+            .get_iaudioclient()
+            .map_err(|e| format!("IAudioClient reopen: {e}"))?;
+        let _ = client
+            .set_properties(AudioClientProperties::new().set_category(StreamCategory::Media));
+        let mix_retry = client
+            .get_mixformat()
+            .map_err(|e| format!("GetMixFormat retry: {e}"))?;
+        sample_rate = mix_retry.get_samplespersec();
+        let wf_retry =
+            wasapi::WaveFormat::new(32, 32, SampleType::Float, sample_rate as usize, 2, None);
+        client
+            .initialize_client(
+                &wf_retry,
+                Direction::Render,
+                StreamMode::EventsShared {
+                    autoconvert: true,
+                    buffer_duration_hns: 400_000,
+                },
+                None,
+            )
+            .map_err(|e| format!("Shared init: {e}"))?;
+        raw_active = false;
+        fallback_note =
+            Some("Driver does not support RAW stream; using standard Shared Mode".to_string());
+    } else {
+        init_res.map_err(|e| format!("Shared init: {e}"))?;
+    }
+
+    let windows_effects_active = count_active_windows_effects(&client);
     let ev = client
         .set_get_eventhandle()
         .map_err(|e| format!("Event handle: {e}"))?;
@@ -370,7 +465,10 @@ fn open_wasapi_shared(
         is_float: true,
         device_name: dev_info.device_name,
         form_factor: dev_info.form_factor,
-        fallback_note: None,
+        raw_stream_requested: want_raw,
+        raw_stream_active: raw_active,
+        windows_effects_active,
+        fallback_note,
     };
     Ok((client, render, ev, PcmFormat::F32, status))
 }
@@ -424,6 +522,7 @@ fn run_wasapi_thread(
     shutdown: Arc<AtomicBool>,
     desired_mode: Arc<Mutex<WasapiMode>>,
     desired_rate: Arc<AtomicU64>,
+    raw_stream: Arc<AtomicBool>,
 ) {
     let _ = wasapi::initialize_mta();
     let mut f32_buf = vec![0.0f32; 4800 * 2];
@@ -446,8 +545,9 @@ fn run_wasapi_thread(
 
         let mode = desired_mode.lock().map(|g| *g).unwrap_or(WasapiMode::Shared);
         let req_rate = desired_rate.load(Ordering::Acquire) as u32;
+        let want_raw = raw_stream.load(Ordering::Acquire);
 
-        let opened = match open_wasapi_client(mode, req_rate) {
+        let opened = match open_wasapi_client(mode, req_rate, want_raw) {
             Ok(v) => v,
             Err(e) => {
                 if let Ok(mut st) = status.lock() {
@@ -492,6 +592,9 @@ fn run_wasapi_thread(
             }
             if mode == WasapiMode::Exclusive && desired_rate.load(Ordering::Acquire) as u32 != req_rate {
                 break;
+            }
+            if mode == WasapiMode::Shared && raw_stream.load(Ordering::Acquire) != want_raw {
+                break; // Re-open immediately when Clean-Path RAW toggle changes
             }
 
             let want_active = active.load(Ordering::Acquire);

@@ -3,6 +3,7 @@ pub mod device;
 pub mod dsp;
 pub mod engine;
 pub mod output;
+pub mod prescan;
 pub mod profile;
 pub mod smtc;
 

@@ -1,6 +1,6 @@
 use crate::models::{
     Album, AudioMeta, AuthMode, AuthStatus, LibrarySnapshot, OfflineTrack, PlaybackSession,
-    Playlist, Track,
+    Playlist, Track, TrackAcousticFingerprint,
 };
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -141,6 +141,13 @@ impl Database {
                 count INTEGER NOT NULL DEFAULT 0,
                 last_played_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS track_acoustic_signatures (
+                video_id TEXT PRIMARY KEY,
+                version INTEGER NOT NULL DEFAULT 1,
+                data_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             ",
         )
         .map_err(|e| format!("Failed to initialize DB schema: {e}"))?;
@@ -164,6 +171,7 @@ impl Database {
              DELETE FROM play_history;
              DELETE FROM offline_tracks;
              DELETE FROM play_counts;
+             DELETE FROM track_acoustic_signatures;
              DELETE FROM settings;
              COMMIT;
              VACUUM;
@@ -173,6 +181,60 @@ impl Database {
             let _ = conn.execute_batch("ROLLBACK;");
             format!("Failed to clear local database: {e}")
         })
+    }
+
+    pub fn load_track_signature(
+        &self,
+        video_id: &str,
+        expected_version: u32,
+    ) -> Result<Option<TrackAcousticFingerprint>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let raw: Option<(u32, String)> = conn
+            .query_row(
+                "SELECT version, data_json FROM track_acoustic_signatures WHERE video_id = ?1",
+                params![video_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("Failed to load track signature: {e}"))?;
+        let Some((ver, json)) = raw else {
+            return Ok(None);
+        };
+        if ver != expected_version {
+            return Ok(None);
+        }
+        let parsed = match serde_json::from_str::<TrackAcousticFingerprint>(&json) {
+            Ok(v) if v.version == expected_version => v,
+            _ => return Ok(None),
+        };
+        Ok(Some(parsed))
+    }
+
+    pub fn save_track_signature(&self, sig: &TrackAcousticFingerprint) -> Result<(), String> {
+        let json = serde_json::to_string(sig)
+            .map_err(|e| format!("Failed to serialize track signature: {e}"))?;
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO track_acoustic_signatures (video_id, version, data_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(video_id) DO UPDATE SET
+                 version = excluded.version,
+                 data_json = excluded.data_json,
+                 updated_at = excluded.updated_at",
+            params![sig.video_id, sig.version, json, now],
+        )
+        .map_err(|e| format!("Failed to save track signature: {e}"))?;
+        let _ = conn.execute(
+            "DELETE FROM track_acoustic_signatures
+             WHERE video_id NOT IN (
+                 SELECT video_id FROM track_acoustic_signatures
+                 ORDER BY updated_at DESC
+                 LIMIT 2000
+             )",
+            [],
+        );
+        Ok(())
     }
 
     fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>, String> {
@@ -1227,5 +1289,45 @@ mod tests {
         let (cid_after, sec_after) = db.get_oauth_client_config();
         assert_eq!(cid_after.as_deref(), Some(client_id));
         assert_eq!(sec_after.as_deref(), Some("GOCSPX-secret-val"));
+    }
+
+    #[test]
+    fn persists_and_clears_track_acoustic_signatures() {
+        use crate::models::{MirFeatures, TrackAcousticFingerprint};
+        let db = Database::open_in_memory().expect("in-memory db");
+        let sig = TrackAcousticFingerprint {
+            video_id: "sig_vid_1".to_string(),
+            version: 1,
+            features: MirFeatures {
+                sub: 0.22,
+                bass: 0.26,
+                low_mid: 0.14,
+                vocal: 0.18,
+                presence: 0.10,
+                brilliance: 0.06,
+                air: 0.04,
+                spectral_tilt: -5.0,
+                crest_factor: 8.5,
+                transient_flux: 0.45,
+                vocal_mid_ratio: 0.55,
+                stereo_width: 0.42,
+                sample_confidence: 0.92,
+            },
+            integrated_lufs: -11.4,
+            lra_lu: 5.8,
+            true_peak_db: -0.6,
+            analyzed_at: "2026-12-27T10:00:00Z".to_string(),
+        };
+
+        db.save_track_signature(&sig).unwrap();
+        let hit = db
+            .load_track_signature("sig_vid_1", 1)
+            .unwrap()
+            .expect("matching version should hit");
+        assert!((hit.integrated_lufs - (-11.4)).abs() < 1e-4);
+        assert!(db.load_track_signature("sig_vid_1", 2).unwrap().is_none());
+
+        db.clear_all_local_data().unwrap();
+        assert!(db.load_track_signature("sig_vid_1", 1).unwrap().is_none());
     }
 }

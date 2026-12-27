@@ -2597,6 +2597,37 @@ function renderAutoSigBarsHtml(sig) {
     .join("");
 }
 
+function resolvePathBadgeInfo() {
+  if (!isNativeEngine()) return null;
+  const t = dsp.nativeTelemetry || {};
+  const mode = t.wasapiModeActive;
+  if (mode === "exclusive") {
+    return { cls: "is-clean", text: "BIT-PERFECT", title: "Direct Exclusive WASAPI output bypasses the Windows mixer and all OS effects." };
+  }
+  if (mode === "shared") {
+    if (t.rawStreamActive) {
+      return { cls: "is-clean", text: "CLEAN PATH · RAW", title: "WASAPI RAW stream is active to bypass Windows Audio Enhancements." };
+    }
+    if ((t.windowsEffectsActive || 0) > 0) {
+      const n = t.windowsEffectsActive;
+      return {
+        cls: "is-warn",
+        text: `WINDOWS FX (${n})`,
+        title: "Windows Audio Enhancements are active on this endpoint. Enable Clean Path or turn off Windows enhancements to avoid double-processing.",
+      };
+    }
+  }
+  return null;
+}
+
+function formatMeasuredLufsLabel() {
+  const lufs = dsp.nativeTelemetry?.measuredLufs;
+  if (!Number.isFinite(lufs)) return "";
+  const src = dsp.nativeTelemetry?.prescanSource;
+  const tag = src === "cache" ? "Cached" : src === "prescan" ? "Pre-Scanned" : "";
+  return tag ? `${lufs.toFixed(1)} LUFS (${tag})` : `${lufs.toFixed(1)} LUFS`;
+}
+
 function updateAutoSoundSlots(profile) {
   if (state.view !== "settings" || state.settingsTab !== "audio") return;
   const pillEl = document.getElementById("auto-mode-pill");
@@ -2606,8 +2637,11 @@ function updateAutoSoundSlots(profile) {
   const archEl = document.getElementById("auto-arch-badge");
   const confEl = document.getElementById("auto-conf-badge");
   const outEl = document.getElementById("auto-output-badge");
+  const pathEl = document.getElementById("auto-path-badge");
   const devEl = document.getElementById("auto-device-name");
   const lufsEl = document.getElementById("auto-lufs-val");
+  const trackLufsWrap = document.getElementById("auto-track-lufs-wrap");
+  const trackLufsEl = document.getElementById("auto-track-lufs-val");
   const rateEl = document.getElementById("sound-rate-val");
   const pipeEl = document.getElementById("sound-pipeline-val");
   const sigEl = document.getElementById("auto-sig-grid");
@@ -2646,13 +2680,29 @@ function updateAutoSoundSlots(profile) {
     }
   }
   if (outEl) outEl.textContent = resolveCurrentOutputLabel();
+  if (pathEl) {
+    const pb = resolvePathBadgeInfo();
+    pathEl.hidden = !pb;
+    if (pb) {
+      pathEl.className = `auto-path-badge ${pb.cls}`;
+      pathEl.textContent = pb.text;
+      pathEl.title = pb.title;
+    }
+  }
   if (devEl) devEl.textContent = dsp.detectedDevice?.deviceName || "Default Audio Output";
   if (lufsEl) {
     const rawLoud = dsp.currentTrackMeta.loudnessDb;
-    const gainDb =
-      profile?.loudnessGainDb ??
-      (Number.isFinite(rawLoud) ? Math.max(-6.0, Math.min(2.5, -rawLoud * 0.65)) : 0);
+    const measured = dsp.nativeTelemetry?.measuredLufs;
+    const gainDb = Number.isFinite(measured)
+      ? Math.max(-6.0, Math.min(3.0, (-14.0 - measured) * 0.85))
+      : (profile?.loudnessGainDb ??
+        (Number.isFinite(rawLoud) ? Math.max(-6.0, Math.min(2.5, -rawLoud * 0.65)) : 0));
     lufsEl.textContent = dsp.config.normalizeLoudness ? `${gainDb >= 0 ? "+" : ""}${gainDb.toFixed(1)} dB` : "Off";
+  }
+  if (trackLufsWrap && trackLufsEl) {
+    const measuredLbl = formatMeasuredLufsLabel();
+    trackLufsWrap.hidden = !measuredLbl;
+    if (measuredLbl) trackLufsEl.textContent = measuredLbl;
   }
   if (rateEl) {
     rateEl.textContent = formatRateLabel(state.currentAudioMeta);
@@ -2834,10 +2884,14 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
       : `Manual · ${SPATIAL_PRESETS[cfg.spatialMode]?.shortLabel || "CUSTOM"}`
     : autoP?.label || (dsp.currentTrackMeta.videoId || nativeState.videoId ? "Analyzing track…" : "Waiting for playback");
   const rawLoud = dsp.currentTrackMeta.loudnessDb;
-  const lufsGainVal =
-    autoP?.loudnessGainDb ??
-    (Number.isFinite(rawLoud) ? Math.max(-6.0, Math.min(2.5, -rawLoud * 0.65)) : 0);
+  const measuredLufs = dsp.nativeTelemetry?.measuredLufs;
+  const lufsGainVal = Number.isFinite(measuredLufs)
+    ? Math.max(-6.0, Math.min(3.0, (-14.0 - measuredLufs) * 0.85))
+    : (autoP?.loudnessGainDb ??
+      (Number.isFinite(rawLoud) ? Math.max(-6.0, Math.min(2.5, -rawLoud * 0.65)) : 0));
   const lufsText = cfg.normalizeLoudness ? `${lufsGainVal >= 0 ? "+" : ""}${lufsGainVal.toFixed(1)} dB` : "Off";
+  const measuredLbl = formatMeasuredLufsLabel();
+  const pathBadge = resolvePathBadgeInfo();
 
   const engineOpts = ENGINE_MODES.map(
     (item) =>
@@ -2898,10 +2952,12 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
                 <span class="auto-arch-badge" id="auto-arch-badge">${esc(archText)}</span>
                 <span class="auto-conf-badge ${confLocked ? "is-locked" : ""}" id="auto-conf-badge"${showConf ? "" : " hidden"}>${esc(confText)}</span>
                 <span class="auto-output-badge" id="auto-output-badge">${esc(resolveCurrentOutputLabel())}</span>
+                <span class="auto-path-badge ${pathBadge ? pathBadge.cls : ""}" id="auto-path-badge"${pathBadge ? ` title="${esc(pathBadge.title)}"` : " hidden"}>${pathBadge ? esc(pathBadge.text) : ""}</span>
               </div>
               <div class="auto-device-meta">
                 <span>Output device: <strong id="auto-device-name">${esc(dsp.detectedDevice?.deviceName || "Default Audio Output")}</strong></span>
                 <span>· Volume Match: <strong class="dsp-mono-val" id="auto-lufs-val">${esc(lufsText)}</strong></span>
+                <span id="auto-track-lufs-wrap"${measuredLbl ? "" : " hidden"}>· Track: <strong class="dsp-mono-val" id="auto-track-lufs-val">${esc(measuredLbl)}</strong></span>
               </div>
             </div>
           </div>
@@ -2994,6 +3050,10 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
               <label class="switch-row">
                 <span>Auto Volume Leveling</span>
                 <input type="checkbox" id="dsp-norm-toggle" ${cfg.normalizeLoudness ? "checked" : ""} />
+              </label>
+              <label class="switch-row" title="Requests WASAPI RAW stream to bypass Realtek/Nahimic/Windows enhancements and prevent double-processing.">
+                <span>Bypass Windows Audio Effects (Clean Path)</span>
+                <input type="checkbox" id="dsp-raw-stream-toggle" ${cfg.rawStream !== false ? "checked" : ""} />
               </label>
               <label class="switch-row">
                 <span>Sync plays to YouTube Music</span>
@@ -3177,6 +3237,15 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
 
   document.getElementById("dsp-norm-toggle")?.addEventListener("change", (e) => {
     dsp.setNormalizeLoudness(e.target.checked);
+  });
+
+  document.getElementById("dsp-raw-stream-toggle")?.addEventListener("change", (e) => {
+    dsp.setRawStream(e.target.checked);
+    toast(
+      e.target.checked
+        ? "Clean Path enabled (requests WASAPI RAW bypass)."
+        : "Clean Path disabled (allows Windows Audio Enhancements)."
+    );
   });
 
   document.getElementById("yt-scrobble-toggle")?.addEventListener("change", async (e) => {

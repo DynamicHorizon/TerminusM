@@ -2,8 +2,11 @@ use crate::audio::decoder::{AudioTrackDecoder, DecodeStep, HybridMediaSource, Op
 use crate::audio::device::detect_default_output_device;
 use crate::audio::dsp::RustAudioDsp;
 use crate::audio::output::{WasapiMode, WasapiOutput};
+use crate::audio::prescan::{prescan_local_file, PRESCAN_SCHEMA_VERSION};
 use crate::db::Database;
-use crate::models::{AuthMode, EngineDspConfig, EnginePlayRequest, EngineStateSnapshot};
+use crate::models::{
+    AuthMode, EngineDspConfig, EnginePlayRequest, EngineStateSnapshot, TrackAcousticFingerprint,
+};
 use crate::ytmusic::stream::{AudioSource, StreamResolver};
 use ringbuf::traits::{Observer, Producer, Split};
 use ringbuf::HeapRb;
@@ -45,6 +48,24 @@ struct PreloadResult {
     gen: u64,
     req: EnginePlayRequest,
     result: Result<AudioTrackDecoder, String>,
+}
+
+struct PrescanResult {
+    sig: TrackAcousticFingerprint,
+}
+
+fn spawn_prescan_thread(
+    video_id: String,
+    path: std::path::PathBuf,
+    tx: Sender<PrescanResult>,
+) {
+    let _ = std::thread::Builder::new()
+        .name("terminusm-prescan".to_string())
+        .spawn(move || {
+            if let Ok(sig) = prescan_local_file(&video_id, &path) {
+                let _ = tx.send(PrescanResult { sig });
+            }
+        });
 }
 
 struct PreloadedTrack {
@@ -389,6 +410,8 @@ fn run_engine_worker(
     let mut eof_drain_deadline: Option<Instant> = None;
 
     let (preload_tx, preload_rx) = mpsc::channel::<PreloadResult>();
+    let (prescan_tx, prescan_rx) = mpsc::channel::<PrescanResult>();
+    let mut prescan_in_flight_vid: Option<String> = None;
     let mut preload_gen: u64 = 0;
     let mut preload_cancel = Arc::new(AtomicBool::new(false));
     let mut preload_in_flight = false;
@@ -443,6 +466,10 @@ fn run_engine_worker(
             g.device_name = st.device_name;
             g.form_factor = st.form_factor;
             g.status_note = st.fallback_note;
+            g.raw_stream_active = st.raw_stream_active;
+            g.windows_effects_active = st.windows_effects_active;
+            g.prescan_source = dsp.prescan_source().map(str::to_string);
+            g.measured_lufs = dsp.measured_lufs();
             g.true_peak_db = tp_db;
             g.reduction_db = red_db;
             g.auto_headroom_db = dsp.auto_headroom_db();
@@ -453,6 +480,17 @@ fn run_engine_worker(
     };
 
     loop {
+        // Collect finished background acoustic prescan results non-blockingly
+        while let Ok(res) = prescan_rx.try_recv() {
+            let _ = db.save_track_signature(&res.sig);
+            if prescan_in_flight_vid.as_deref() == Some(res.sig.video_id.as_str()) {
+                prescan_in_flight_vid = None;
+            }
+            if current_video_id.as_deref() == Some(res.sig.video_id.as_str()) {
+                dsp.seed_prescan_signature(&res.sig, "prescan", false);
+            }
+        }
+
         // Collect finished background preload results non-blockingly
         while let Ok(res) = preload_rx.try_recv() {
             if res.gen != preload_gen {
@@ -530,7 +568,13 @@ fn run_engine_worker(
                     position_base_sec = req.resume_at.max(0.0);
                     position_frames_pushed = 0;
                     duration_sec = req.duration_hint_sec.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0);
+                    prescan_in_flight_vid = None;
                     dsp.notify_track(req.title.clone(), req.artist.clone(), req.loudness_db);
+                    if let Ok(Some(cached_sig)) =
+                        db.load_track_signature(&req.video_id, PRESCAN_SCHEMA_VERSION)
+                    {
+                        dsp.seed_prescan_signature(&cached_sig, "cache", true);
+                    }
 
                     publish_snapshot(
                         &snapshot,
@@ -752,6 +796,7 @@ fn run_engine_worker(
                     dsp.set_master_volume(volume, muted);
                 }
                 EngineCommand::Dsp(cfg) => {
+                    output.set_raw_stream(cfg.raw_stream);
                     dsp.set_config(cfg);
                 }
                 EngineCommand::WasapiMode(mode) => {
@@ -871,6 +916,12 @@ fn run_engine_worker(
                     xf.incoming_req.artist,
                     xf.incoming_req.loudness_db,
                 );
+                if let Ok(Some(cached_sig)) =
+                    db.load_track_signature(&next_vid, PRESCAN_SCHEMA_VERSION)
+                {
+                    dsp.seed_prescan_signature(&cached_sig, "cache", false);
+                }
+                prescan_in_flight_vid = None;
                 if xf.incoming_offset < xf.incoming_pcm.len() {
                     let tail = &mut xf.incoming_pcm[xf.incoming_offset..];
                     dsp.process_interleaved(tail);
@@ -923,6 +974,12 @@ fn run_engine_worker(
                     xf.incoming_req.artist,
                     xf.incoming_req.loudness_db,
                 );
+                if let Ok(Some(cached_sig)) =
+                    db.load_track_signature(&next_vid, PRESCAN_SCHEMA_VERSION)
+                {
+                    dsp.seed_prescan_signature(&cached_sig, "cache", false);
+                }
+                prescan_in_flight_vid = None;
                 if xf.incoming_offset < xf.incoming_pcm.len() {
                     let tail = &mut xf.incoming_pcm[xf.incoming_offset..];
                     dsp.process_interleaved(tail);
@@ -967,6 +1024,16 @@ fn run_engine_worker(
 
         // Actively decode -> optional crossfade mix -> f64 DSP -> push to lock-free ringbuf
         if playing {
+            if let Some(ref vid) = current_video_id {
+                let needs_prescan = !matches!(dsp.prescan_source(), Some("cache" | "prescan"));
+                if needs_prescan && prescan_in_flight_vid.as_deref() != Some(vid.as_str()) {
+                    if let Some(cached) = resolver.find_cached_file(vid) {
+                        prescan_in_flight_vid = Some(vid.clone());
+                        spawn_prescan_thread(vid.clone(), cached.path, prescan_tx.clone());
+                    }
+                }
+            }
+
             if !track_eof && active_xfade.is_none() && duration_sec > crossfade_sec + 2.0 {
                 // Track decoder time (ahead of ringbuf) so the S-curve finishes cleanly at EOF.
                 let decoded_sec =
@@ -997,6 +1064,25 @@ fn run_engine_worker(
                                 if req_clone.loudness_db.is_none() {
                                     req_clone.loudness_db =
                                         res_clone.get_cached_loudness_db(&req_clone.video_id);
+                                }
+                                if res.is_ok()
+                                    && matches!(
+                                        db_clone.load_track_signature(
+                                            &req_clone.video_id,
+                                            PRESCAN_SCHEMA_VERSION,
+                                        ),
+                                        Ok(None)
+                                    )
+                                {
+                                    if let Some(cached) =
+                                        res_clone.find_cached_file(&req_clone.video_id)
+                                    {
+                                        if let Ok(sig) =
+                                            prescan_local_file(&req_clone.video_id, &cached.path)
+                                        {
+                                            let _ = db_clone.save_track_signature(&sig);
+                                        }
+                                    }
                                 }
                                 let _ = tx_clone.send(PreloadResult {
                                     gen: my_gen,

@@ -1,5 +1,7 @@
 use crate::audio::profile::compute_auto_dsp_profile;
-use crate::models::{AutoDspProfile, AutoProfileRequest, EngineDspConfig, MirFeatures};
+use crate::models::{
+    AutoDspProfile, AutoProfileRequest, EngineDspConfig, MirFeatures, TrackAcousticFingerprint,
+};
 use rustfft::{num_complex::Complex, Fft, FftPlanner};
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -46,6 +48,7 @@ struct SmoothedParam {
     current: f64,
     target: f64,
     coeff: f64,
+    max_step: f64,
 }
 
 impl SmoothedParam {
@@ -54,6 +57,7 @@ impl SmoothedParam {
             current: val,
             target: val,
             coeff: Self::calc_coeff(sample_rate, tau_sec),
+            max_step: f64::INFINITY,
         }
     }
 
@@ -64,6 +68,7 @@ impl SmoothedParam {
 
     fn set_target(&mut self, val: f64, sample_rate: f64, tau_sec: f64) {
         self.target = val;
+        self.max_step = f64::INFINITY;
         if tau_sec <= 0.0005 {
             self.current = val;
         } else {
@@ -71,9 +76,31 @@ impl SmoothedParam {
         }
     }
 
+    fn set_target_slewed(
+        &mut self,
+        val: f64,
+        sample_rate: f64,
+        tau_sec: f64,
+        max_units_per_sec: f64,
+    ) {
+        let sr = sample_rate.max(8000.0);
+        self.target = val;
+        self.max_step = if max_units_per_sec.is_finite() && max_units_per_sec > 0.0 {
+            max_units_per_sec / sr
+        } else {
+            f64::INFINITY
+        };
+        if tau_sec <= 0.0005 {
+            self.current = val;
+        } else {
+            self.coeff = Self::calc_coeff(sr, tau_sec);
+        }
+    }
+
     fn set_immediate(&mut self, val: f64) {
         self.current = val;
         self.target = val;
+        self.max_step = f64::INFINITY;
     }
 
     #[inline]
@@ -82,7 +109,11 @@ impl SmoothedParam {
         if diff.abs() < 1e-6 {
             self.current = self.target;
         } else {
-            self.current += diff * self.coeff;
+            let mut step = diff * self.coeff;
+            if step.abs() > self.max_step {
+                step = self.max_step.copysign(step);
+            }
+            self.current += step;
         }
         self.current
     }
@@ -491,7 +522,7 @@ impl TruePeakLimiter64 {
 }
 
 /// Pre-EQ stereo MIR analyzer using 2048-point Hann-windowed FFT every ~85ms.
-struct PreEqMirAnalyzer {
+pub(crate) struct PreEqMirAnalyzer {
     sample_rate: f64,
     hop_samples: usize,
     since_hop: usize,
@@ -514,7 +545,7 @@ struct PreEqMirAnalyzer {
 }
 
 impl PreEqMirAnalyzer {
-    fn new(sample_rate: f64) -> Self {
+    pub(crate) fn new(sample_rate: f64) -> Self {
         let mut planner = FftPlanner::<f64>::new();
         let fft = planner.plan_fft_forward(MIR_FFT_SIZE);
         let window: Vec<f64> = (0..MIR_FFT_SIZE)
@@ -600,7 +631,7 @@ impl PreEqMirAnalyzer {
     }
 
     #[inline]
-    fn push(&mut self, l: f64, r: f64) -> Option<(u32, MirFeatures, bool)> {
+    pub(crate) fn push(&mut self, l: f64, r: f64) -> Option<(u32, MirFeatures, bool)> {
         self.ring_l[self.write_idx] = l;
         self.ring_r[self.write_idx] = r;
         self.write_idx = (self.write_idx + 1) % MIR_FFT_SIZE;
@@ -610,6 +641,26 @@ impl PreEqMirAnalyzer {
         }
         self.since_hop = 0;
         self.analyze_hop()
+    }
+
+    pub(crate) fn analyze_slice_pcm(&mut self, interleaved: &[f32]) {
+        for frame in interleaved.as_chunks::<2>().0 {
+            let l = sanitize_f64(frame[0] as f64);
+            let r = sanitize_f64(frame[1] as f64);
+            let _ = self.push(l, r);
+        }
+    }
+
+    pub(crate) fn seed_prescan(&mut self, features: MirFeatures) {
+        self.smooth = Some(features.clone());
+        self.fast = Some(features);
+        self.mir_frames = 32;
+        self.drift_frames = 0;
+        self.frames_since_shift = 0;
+    }
+
+    pub(crate) fn current_features(&self) -> Option<MirFeatures> {
+        self.smooth.clone()
     }
 
     fn analyze_hop(&mut self) -> Option<(u32, MirFeatures, bool)> {
@@ -1082,6 +1133,8 @@ pub struct RustAudioDsp {
     track_title: Option<String>,
     artist_name: Option<String>,
     loudness_db: Option<f64>,
+    measured_lufs: Option<f64>,
+    prescan_source: Option<String>,
     master_volume: f64,
     master_muted: bool,
 
@@ -1171,6 +1224,8 @@ impl RustAudioDsp {
             track_title: None,
             artist_name: None,
             loudness_db: None,
+            measured_lufs: None,
+            prescan_source: None,
             master_volume: 0.85,
             master_muted: false,
             active_auto_profile: None,
@@ -1231,6 +1286,8 @@ impl RustAudioDsp {
         let title = self.track_title.clone();
         let artist = self.artist_name.clone();
         let loud = self.loudness_db;
+        let measured_lufs = self.measured_lufs;
+        let prescan_source = self.prescan_source.clone();
         let vol = self.master_volume;
         let muted = self.master_muted;
         let auto_p = self.active_auto_profile.clone();
@@ -1240,6 +1297,8 @@ impl RustAudioDsp {
         self.track_title = title;
         self.artist_name = artist;
         self.loudness_db = loud;
+        self.measured_lufs = measured_lufs;
+        self.prescan_source = prescan_source;
         self.master_volume = vol;
         self.master_muted = muted;
         self.active_auto_profile = auto_p;
@@ -1261,6 +1320,8 @@ impl RustAudioDsp {
         self.track_title = title;
         self.artist_name = artist;
         self.loudness_db = loudness_db.filter(|v| v.is_finite());
+        self.measured_lufs = None;
+        self.prescan_source = None;
         self.active_auto_profile = None;
         self.pending_archetype = None;
         self.last_mir_features = None;
@@ -1280,11 +1341,62 @@ impl RustAudioDsp {
         self.track_title = title;
         self.artist_name = artist;
         self.loudness_db = loudness_db.filter(|v| v.is_finite());
+        self.measured_lufs = None;
+        self.prescan_source = None;
         self.pending_archetype = None;
         self.last_mir_features = None;
         self.mir.reset_track();
         // Keep limiter, room reverb tail, spectrum, and active profile intact so the handoff is pop-free.
-        self.apply_targets(false, 0.85);
+        self.apply_targets_slewed(1.8, false);
+    }
+
+    pub fn seed_prescan_signature(
+        &mut self,
+        sig: &TrackAcousticFingerprint,
+        source: &str,
+        immediate: bool,
+    ) {
+        if sig.integrated_lufs.is_finite() {
+            self.measured_lufs = Some(sig.integrated_lufs);
+        }
+        self.prescan_source = Some(source.to_string());
+        self.last_mir_features = Some(sig.features.clone());
+        self.mir.seed_prescan(sig.features.clone());
+        self.pending_archetype = None;
+
+        if self.config.spatial_mode == "auto" {
+            let req = AutoProfileRequest {
+                features: sig.features.clone(),
+                loudness_db: self.loudness_db,
+                output_mode: self.config.output_mode.clone(),
+                intensity: self.config.auto_intensity.clone(),
+                track_title: self.track_title.clone(),
+                artist_name: self.artist_name.clone(),
+            };
+            let solved = compute_auto_dsp_profile(&req, &self.detected_form_factor);
+            if immediate {
+                self.active_auto_profile = Some(solved);
+                self.apply_targets(true, 0.001);
+                self.refresh_filter_coeffs();
+            } else {
+                let next = match &self.active_auto_profile {
+                    Some(prev) => blend_auto_profile(prev, &solved, 0.65),
+                    None => solved,
+                };
+                self.active_auto_profile = Some(next);
+                self.apply_targets_slewed(2.0, false);
+            }
+        } else {
+            self.apply_targets_slewed(1.4, false);
+        }
+    }
+
+    pub fn prescan_source(&self) -> Option<&str> {
+        self.prescan_source.as_deref()
+    }
+
+    pub fn measured_lufs(&self) -> Option<f64> {
+        self.measured_lufs
     }
 
     pub fn notify_loudness(&mut self, loudness_db: f64) {
@@ -1466,6 +1578,9 @@ impl RustAudioDsp {
             solved
         };
         self.active_auto_profile = Some(next);
+        if self.prescan_source.is_none() {
+            self.prescan_source = Some("live".to_string());
+        }
         let morph_tau = if is_section_shift {
             1.35
         } else if macro_glide {
@@ -1473,10 +1588,28 @@ impl RustAudioDsp {
         } else {
             0.90
         };
-        self.apply_targets(false, morph_tau);
+        if macro_glide {
+            self.apply_targets_slewed(morph_tau, is_section_shift);
+        } else {
+            self.apply_targets(false, morph_tau);
+        }
     }
 
     fn apply_targets(&mut self, immediate: bool, morph_tau: f64) {
+        self.apply_targets_inner(immediate, morph_tau, false, false);
+    }
+
+    fn apply_targets_slewed(&mut self, morph_tau: f64, is_section_shift: bool) {
+        self.apply_targets_inner(false, morph_tau, true, is_section_shift);
+    }
+
+    fn apply_targets_inner(
+        &mut self,
+        immediate: bool,
+        morph_tau: f64,
+        slewed: bool,
+        is_section_shift: bool,
+    ) {
         let sr = self.sample_rate;
         let tau = if immediate { 0.0005 } else { morph_tau };
         let bypassed = self.config.bypassed;
@@ -1502,9 +1635,16 @@ impl RustAudioDsp {
             None
         };
 
+        let eq_slew = if is_section_shift { 2.4 } else { 1.8 };
+        let stage_slew = 0.18;
         let eq_gains = auto_p.map(|p| p.eq_gains).unwrap_or(self.config.eq_gains);
         for (i, &g) in eq_gains.iter().enumerate() {
-            self.eq_params[i].set_target(clamp_f64(g, -12.0, 12.0), sr, tau);
+            let clamped = clamp_f64(g, -12.0, 12.0);
+            if slewed {
+                self.eq_params[i].set_target_slewed(clamped, sr, tau, eq_slew);
+            } else {
+                self.eq_params[i].set_target(clamped, sr, tau);
+            }
         }
 
         let (width, side_air, sub_punch, air_silk, ambience, pre_delay, crossfeed, sub_hpf) =
@@ -1539,24 +1679,45 @@ impl RustAudioDsp {
                 )
             };
 
-        self.width.set_target(clamp_f64(width, 0.8, 2.0), sr, tau);
-        self.side_air_db
-            .set_target(clamp_f64(side_air, 0.0, 5.0), sr, tau);
-        self.sub_punch
-            .set_target(clamp_f64(sub_punch, 0.0, 1.0), sr, tau);
-        self.air_silk
-            .set_target(clamp_f64(air_silk, 0.0, 0.6), sr, tau);
-        self.ambience
-            .set_target(clamp_f64(ambience, 0.0, 0.65), sr, tau);
-        self.pre_delay_ms
-            .set_target(clamp_f64(pre_delay, 0.0, 50.0), sr, tau);
-        self.crossfeed
-            .set_target(clamp_f64(crossfeed, 0.0, 0.6), sr, tau);
-        self.sub_hpf_freq
-            .set_target(clamp_f64(sub_hpf, 18.0, 120.0), sr, tau);
+        if slewed {
+            self.width
+                .set_target_slewed(clamp_f64(width, 0.8, 2.0), sr, tau, stage_slew);
+            self.side_air_db
+                .set_target_slewed(clamp_f64(side_air, 0.0, 5.0), sr, tau, 1.2);
+            self.sub_punch
+                .set_target_slewed(clamp_f64(sub_punch, 0.0, 1.0), sr, tau, stage_slew);
+            self.air_silk
+                .set_target_slewed(clamp_f64(air_silk, 0.0, 0.6), sr, tau, stage_slew);
+            self.ambience
+                .set_target_slewed(clamp_f64(ambience, 0.0, 0.65), sr, tau, stage_slew);
+            self.pre_delay_ms
+                .set_target_slewed(clamp_f64(pre_delay, 0.0, 50.0), sr, tau, 12.0);
+            self.crossfeed
+                .set_target_slewed(clamp_f64(crossfeed, 0.0, 0.6), sr, tau, stage_slew);
+            self.sub_hpf_freq
+                .set_target_slewed(clamp_f64(sub_hpf, 18.0, 120.0), sr, tau, 20.0);
+        } else {
+            self.width.set_target(clamp_f64(width, 0.8, 2.0), sr, tau);
+            self.side_air_db
+                .set_target(clamp_f64(side_air, 0.0, 5.0), sr, tau);
+            self.sub_punch
+                .set_target(clamp_f64(sub_punch, 0.0, 1.0), sr, tau);
+            self.air_silk
+                .set_target(clamp_f64(air_silk, 0.0, 0.6), sr, tau);
+            self.ambience
+                .set_target(clamp_f64(ambience, 0.0, 0.65), sr, tau);
+            self.pre_delay_ms
+                .set_target(clamp_f64(pre_delay, 0.0, 50.0), sr, tau);
+            self.crossfeed
+                .set_target(clamp_f64(crossfeed, 0.0, 0.6), sr, tau);
+            self.sub_hpf_freq
+                .set_target(clamp_f64(sub_hpf, 18.0, 120.0), sr, tau);
+        }
 
         let lufs_db = if self.config.normalize_loudness {
-            if let Some(raw) = self.loudness_db {
+            if let Some(measured) = self.measured_lufs {
+                clamp_f64((-14.0 - measured) * 0.85, -6.0, 3.0)
+            } else if let Some(raw) = self.loudness_db {
                 clamp_f64(-raw * 0.65, -6.0, 2.5)
             } else if let Some(p) = auto_p {
                 clamp_f64(p.loudness_gain_db, -6.0, 2.5)
@@ -1567,8 +1728,9 @@ impl RustAudioDsp {
             0.0
         };
         let eq_comp_db = auto_p.map(|p| p.eq_compensation_db).unwrap_or(0.0);
+        let loud_tau = if slewed { tau.max(1.4) } else { tau.max(0.65) };
         self.loudness_lin
-            .set_target(db_to_lin(lufs_db + eq_comp_db), sr, tau.max(0.65));
+            .set_target(db_to_lin(lufs_db + eq_comp_db), sr, loud_tau);
 
         self.preamp_lin
             .set_target(db_to_lin(clamp_f64(self.config.preamp_db, -12.0, 0.0)), sr, 0.025);
@@ -1983,5 +2145,65 @@ mod tests {
             "section shift took too long: {:?}s",
             shift_sec
         );
+    }
+
+    #[test]
+    fn smoothed_param_slew_rate_caps_maximum_slope() {
+        let mut p = super::SmoothedParam::new(0.0, 48_000.0, 0.05);
+        p.set_target_slewed(6.0, 48_000.0, 0.05, 2.0);
+        let max_per_sample = 2.0 / 48_000.0;
+        let first = p.next();
+        assert!(
+            first > 0.0 && first <= max_per_sample + 1e-12,
+            "first={first} max={max_per_sample}"
+        );
+        let mut prev = first;
+        for _ in 0..1000 {
+            let cur = p.next();
+            assert!(
+                (cur - prev).abs() <= max_per_sample + 1e-12,
+                "delta={} exceeded max={}",
+                (cur - prev).abs(),
+                max_per_sample
+            );
+            prev = cur;
+        }
+    }
+
+    #[test]
+    fn prescan_seed_locks_auto_profile_at_frame_zero() {
+        use crate::models::{MirFeatures, TrackAcousticFingerprint};
+        let mut dsp = RustAudioDsp::new(48_000, "headphones");
+        let sig = TrackAcousticFingerprint {
+            video_id: "seed_test".to_string(),
+            version: 1,
+            features: MirFeatures {
+                sub: 0.25,
+                bass: 0.27,
+                low_mid: 0.14,
+                vocal: 0.16,
+                presence: 0.09,
+                brilliance: 0.05,
+                air: 0.04,
+                spectral_tilt: -5.2,
+                crest_factor: 7.5,
+                transient_flux: 0.62,
+                vocal_mid_ratio: 0.45,
+                stereo_width: 0.50,
+                sample_confidence: 0.92,
+            },
+            integrated_lufs: -10.5,
+            lra_lu: 4.8,
+            true_peak_db: -0.4,
+            analyzed_at: "2026-12-27T10:00:00Z".to_string(),
+        };
+        dsp.seed_prescan_signature(&sig, "cache", true);
+        let prof = dsp.active_auto_profile().expect("auto profile locked");
+        assert!(prof.confidence >= 0.90, "conf={}", prof.confidence);
+        assert_eq!(dsp.prescan_source(), Some("cache"));
+        assert_eq!(dsp.measured_lufs(), Some(-10.5));
+        let mut buf = sine_stereo(110.0, 48_000.0, 1024, 0.4);
+        dsp.process_interleaved(&mut buf);
+        assert!(buf.iter().all(|s| s.is_finite()));
     }
 }

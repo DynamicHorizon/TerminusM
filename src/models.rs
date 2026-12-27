@@ -707,6 +707,18 @@ fn default_crossfeed() -> f64 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TrackAcousticFingerprint {
+    pub video_id: String,
+    pub version: u32,
+    pub features: MirFeatures,
+    pub integrated_lufs: f64,
+    pub lra_lu: f64,
+    pub true_peak_db: f64,
+    pub analyzed_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EngineDspConfig {
     #[serde(default = "default_spatial_mode")]
     pub spatial_mode: String,
@@ -730,6 +742,8 @@ pub struct EngineDspConfig {
     pub normalize_loudness: bool,
     #[serde(default = "default_true")]
     pub dynamic_loudness: bool,
+    #[serde(default = "default_true")]
+    pub raw_stream: bool,
     #[serde(default = "default_auto_intensity")]
     pub auto_intensity: String,
     #[serde(default = "default_output_mode")]
@@ -752,6 +766,7 @@ impl Default for EngineDspConfig {
             crossfeed: default_crossfeed(),
             normalize_loudness: true,
             dynamic_loudness: true,
+            raw_stream: true,
             auto_intensity: default_auto_intensity(),
             output_mode: default_output_mode(),
             eq_gains: [0.0; 10],
@@ -855,6 +870,14 @@ pub struct EngineStateSnapshot {
     pub device_name: String,
     pub form_factor: String,
     pub status_note: Option<String>,
+    #[serde(default)]
+    pub raw_stream_active: bool,
+    #[serde(default)]
+    pub windows_effects_active: usize,
+    #[serde(default)]
+    pub prescan_source: Option<String>,
+    #[serde(default)]
+    pub measured_lufs: Option<f64>,
     pub true_peak_db: f64,
     pub reduction_db: f64,
     pub auto_headroom_db: f64,
@@ -888,6 +911,10 @@ impl Default for EngineStateSnapshot {
             device_name: "Default Audio Output".to_string(),
             form_factor: "unknown".to_string(),
             status_note: None,
+            raw_stream_active: false,
+            windows_effects_active: 0,
+            prescan_source: None,
+            measured_lufs: None,
             true_peak_db: -60.0,
             reduction_db: 0.0,
             auto_headroom_db: 0.0,

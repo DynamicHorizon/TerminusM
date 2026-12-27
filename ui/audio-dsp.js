@@ -187,6 +187,7 @@ function defaultConfig(modeId = "auto") {
     crossfeed: s.crossfeed,
     normalizeLoudness: true,
     dynamicLoudness: true,
+    rawStream: true,
     autoIntensity: "balanced",
     outputMode: "auto",
     crossfadeSec: 3,
@@ -291,6 +292,8 @@ function loadConfig() {
         typeof parsed.normalizeLoudness === "boolean" ? parsed.normalizeLoudness : true,
       dynamicLoudness:
         typeof parsed.dynamicLoudness === "boolean" ? parsed.dynamicLoudness : true,
+      rawStream:
+        typeof parsed.rawStream === "boolean" ? parsed.rawStream : true,
       autoIntensity: intensity,
       outputMode,
       crossfadeSec,
@@ -479,6 +482,10 @@ export class TerminusAudioDSP {
       outputIsFloat: true,
       deviceName: "Default Audio Output",
       statusNote: null,
+      rawStreamActive: false,
+      windowsEffectsActive: 0,
+      prescanSource: null,
+      measuredLufs: null,
       truePeakDb: -60,
       reductionDb: 0,
       autoHeadroomDb: 0,
@@ -517,6 +524,7 @@ export class TerminusAudioDSP {
       crossfeed: clamp(c.crossfeed ?? 0.14, 0.0, 0.6, 0.14),
       normalizeLoudness: Boolean(c.normalizeLoudness),
       dynamicLoudness: Boolean(c.dynamicLoudness),
+      rawStream: Boolean(c.rawStream ?? true),
       autoIntensity: c.autoIntensity || "balanced",
       outputMode: c.outputMode || "auto",
       eqGains: Array.isArray(c.eqGains) && c.eqGains.length === 10
@@ -576,6 +584,10 @@ export class TerminusAudioDSP {
       outputIsFloat: Boolean(snap.outputIsFloat),
       deviceName: snap.deviceName || this.detectedDevice.deviceName,
       statusNote: snap.statusNote || null,
+      rawStreamActive: Boolean(snap.rawStreamActive),
+      windowsEffectsActive: Number(snap.windowsEffectsActive) || 0,
+      prescanSource: snap.prescanSource || null,
+      measuredLufs: Number.isFinite(snap.measuredLufs) ? Number(snap.measuredLufs) : null,
       truePeakDb: Number.isFinite(snap.truePeakDb) ? snap.truePeakDb : -60,
       reductionDb: Number.isFinite(snap.reductionDb) ? snap.reductionDb : 0,
       autoHeadroomDb: Number.isFinite(snap.autoHeadroomDb) ? snap.autoHeadroomDb : 0,
@@ -1567,6 +1579,14 @@ export class TerminusAudioDSP {
       this.syncToNativeEngine(true);
     } else {
       this.applyIsoLoudness(false);
+    }
+  }
+
+  setRawStream(enabled) {
+    this.config.rawStream = Boolean(enabled);
+    this.save();
+    if (this.isNativeEngine()) {
+      this.syncToNativeEngine(true);
     }
   }
 
