@@ -2809,7 +2809,7 @@ function renderSettingsView({ isTabSwitch = false } = {}) {
   renderSoundView({ isTabSwitch });
 }
 
-function renderSoundView({ isTabSwitch = false } = {}) {
+function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
   const cfg = dsp.config;
   const meta = state.currentAudioMeta;
   const codecStr = meta ? `${(meta.codec || "opus").toUpperCase()} / ${(meta.container || "webm").toUpperCase()}` : "Auto Best Opus";
@@ -3110,13 +3110,13 @@ function renderSoundView({ isTabSwitch = false } = {}) {
   document.getElementById("dsp-bypass-btn")?.addEventListener("click", () => {
     dsp.setBypassed(!dsp.config.bypassed);
     refreshDspPill();
-    renderSoundView();
+    renderSoundView({ animate: false });
   });
 
   document.getElementById("dsp-mode-select")?.addEventListener("change", (e) => {
     dsp.setSpatialMode(e.target.value);
     refreshDspPill();
-    renderSoundView();
+    renderSoundView({ animate: false });
   });
 
   document.getElementById("dsp-intensity-select")?.addEventListener("change", (e) => {
@@ -3192,13 +3192,13 @@ function renderSoundView({ isTabSwitch = false } = {}) {
   document.getElementById("dsp-eq-preset")?.addEventListener("change", (e) => {
     if (e.target.value !== "custom") {
       dsp.setEqPreset(e.target.value);
-      renderSoundView();
+      renderSoundView({ animate: false });
     }
   });
 
   document.getElementById("dsp-eq-flat-btn")?.addEventListener("click", () => {
     dsp.flattenEq();
-    renderSoundView();
+    renderSoundView({ animate: false });
   });
 
   els.viewRoot.querySelectorAll("[data-eq-idx]").forEach((slider) => {
@@ -3217,10 +3217,10 @@ function renderSoundView({ isTabSwitch = false } = {}) {
   document.getElementById("dsp-reset-btn")?.addEventListener("click", () => {
     dsp.resetAll();
     refreshDspPill();
-    renderSoundView();
+    renderSoundView({ animate: false });
   });
 
-  animateSettingsEnter(isTabSwitch);
+  if (animate) animateSettingsEnter(isTabSwitch);
   startSoundMeterLoop();
 }
 
@@ -3387,7 +3387,7 @@ function renderThemeEditorHtml(draft) {
     </section>`;
 }
 
-function renderThemesTab({ isTabSwitch = false } = {}) {
+function renderThemesTab({ isTabSwitch = false, animate = true } = {}) {
   const all = themeManager.getAllThemes();
   const activeId = themeManager.activeThemeId;
   const warningsHtml = themeManager.warnings.length
@@ -3609,7 +3609,7 @@ function renderThemesTab({ isTabSwitch = false } = {}) {
     });
   }
 
-  animateSettingsEnter(isTabSwitch);
+  if (animate) animateSettingsEnter(isTabSwitch);
 }
 
 function formatBytesMb(bytes) {
@@ -3655,15 +3655,48 @@ function stopUpdateStatusPoller() {
   }
 }
 
+function updateProgressInPlace(inst) {
+  const wrap = document.getElementById("update-progress-wrap");
+  if (!wrap || !inst) return false;
+  const msgEl = document.getElementById("update-progress-msg");
+  const pctEl = document.getElementById("update-progress-pct");
+  const fillEl = document.getElementById("update-progress-fill");
+  const bytesEl = document.getElementById("update-progress-bytes");
+  const speedEl = document.getElementById("update-progress-speed");
+  const pct = Math.max(0, Math.min(100, inst.progressPct || 0));
+  if (msgEl) msgEl.textContent = inst.message || inst.stage || "";
+  if (pctEl) pctEl.textContent = `${Math.round(pct)}%`;
+  if (fillEl) fillEl.style.width = `${pct.toFixed(1)}%`;
+  if (bytesEl) {
+    bytesEl.textContent = `${formatBytesMb(inst.downloadedBytes)} / ${formatBytesMb(inst.totalBytes)}`;
+  }
+  if (speedEl) {
+    speedEl.textContent =
+      inst.stage === "ready"
+        ? inst.verified
+          ? "SHA-256 VERIFIED"
+          : "NO CHECKSUM"
+        : inst.speedBps > 0
+          ? `${(inst.speedBps / (1024 * 1024)).toFixed(2)} MB/s`
+          : "";
+  }
+  return true;
+}
+
 function pollUpdateInstallStatus() {
   stopUpdateStatusPoller();
   state.updatePollTimer = setTimeout(async () => {
     state.updatePollTimer = null;
     try {
+      const prevStage = state.updateInstallState?.stage;
       const st = await apiFetch("/api/app/update-status");
       state.updateInstallState = st;
       if (state.view === "settings" && state.settingsTab === "updates") {
-        renderUpdatesTab();
+        const sameActiveStage =
+          (st.stage === "downloading" || st.stage === "verifying") && prevStage === st.stage;
+        if (!sameActiveStage || !updateProgressInPlace(st)) {
+          renderUpdatesTab({ animate: false });
+        }
       }
       if (st.stage === "downloading" || st.stage === "verifying") {
         pollUpdateInstallStatus();
@@ -3712,7 +3745,7 @@ async function maybeAutoCheckUpdatesOnStartup() {
   }
 }
 
-async function renderUpdatesTab({ isTabSwitch = false } = {}) {
+async function renderUpdatesTab({ isTabSwitch = false, animate = true } = {}) {
   if (!state.appInfo) {
     els.viewRoot.innerHTML = `
       <div class="settings-shell">
@@ -3811,17 +3844,17 @@ async function renderUpdatesTab({ isTabSwitch = false } = {}) {
 
   const progressHtml =
     inst && (inst.stage === "downloading" || inst.stage === "verifying" || inst.stage === "ready" || inst.stage === "applying" || inst.stage === "error")
-      ? `<div class="update-progress-wrap">
+      ? `<div class="update-progress-wrap" id="update-progress-wrap">
            <div class="update-progress-head">
-             <span>${esc(inst.message || inst.stage)}</span>
-             <span>${Math.round(inst.progressPct || 0)}%</span>
+             <span id="update-progress-msg">${esc(inst.message || inst.stage)}</span>
+             <span id="update-progress-pct">${Math.round(inst.progressPct || 0)}%</span>
            </div>
            <div class="update-progress-bar">
-             <div class="update-progress-fill" style="width:${Math.max(0, Math.min(100, inst.progressPct || 0)).toFixed(1)}%"></div>
+             <div class="update-progress-fill" id="update-progress-fill" style="width:${Math.max(0, Math.min(100, inst.progressPct || 0)).toFixed(1)}%"></div>
            </div>
            <div class="update-progress-meta">
-             <span>${esc(formatBytesMb(inst.downloadedBytes))} / ${esc(formatBytesMb(inst.totalBytes))}</span>
-             <span>${inst.stage === "ready" ? (inst.verified ? "SHA-256 VERIFIED" : "NO CHECKSUM") : inst.speedBps > 0 ? `${(inst.speedBps / (1024 * 1024)).toFixed(2)} MB/s` : ""}</span>
+             <span id="update-progress-bytes">${esc(formatBytesMb(inst.downloadedBytes))} / ${esc(formatBytesMb(inst.totalBytes))}</span>
+             <span id="update-progress-speed">${inst.stage === "ready" ? (inst.verified ? "SHA-256 VERIFIED" : "NO CHECKSUM") : inst.speedBps > 0 ? `${(inst.speedBps / (1024 * 1024)).toFixed(2)} MB/s` : ""}</span>
            </div>
          </div>`
       : "";
@@ -3940,14 +3973,14 @@ async function renderUpdatesTab({ isTabSwitch = false } = {}) {
   document.getElementById("dismiss-whats-new-btn")?.addEventListener("click", async () => {
     await apiFetch("/api/app/dismiss-whats-new", { method: "POST" }).catch(() => {});
     if (state.appInfo) state.appInfo.whatsNew = null;
-    renderUpdatesTab();
+    renderUpdatesTab({ animate: false });
   });
 
   document.getElementById("check-update-btn")?.addEventListener("click", async () => {
     const srcVal = document.getElementById("update-source-input")?.value?.trim() || "";
     const chVal = document.getElementById("update-channel-select")?.value || "stable";
     state.updateCheckState = { loading: true, result: null };
-    renderUpdatesTab();
+    renderUpdatesTab({ animate: false });
     try {
       const res = await apiFetch("/api/app/check-update", {
         method: "POST",
@@ -3970,7 +4003,7 @@ async function renderUpdatesTab({ isTabSwitch = false } = {}) {
       };
     }
     if (state.view === "settings" && state.settingsTab === "updates") {
-      renderUpdatesTab();
+      renderUpdatesTab({ animate: false });
     }
   });
 
@@ -3993,7 +4026,7 @@ async function renderUpdatesTab({ isTabSwitch = false } = {}) {
         }),
       });
       state.updateInstallState = started;
-      renderUpdatesTab();
+      renderUpdatesTab({ animate: false });
       pollUpdateInstallStatus();
     } catch (err) {
       toast(err.message, true);
@@ -4025,7 +4058,7 @@ async function renderUpdatesTab({ isTabSwitch = false } = {}) {
         body: JSON.stringify({ updateSource, updateChannel, autoCheckUpdates }),
       });
       toast("Update settings saved locally.");
-      renderUpdatesTab();
+      renderUpdatesTab({ animate: false });
     } catch (err) {
       toast(err.message, true);
     }
@@ -4090,7 +4123,7 @@ async function renderUpdatesTab({ isTabSwitch = false } = {}) {
         await themeManager.resetToDefault();
         await refreshLibrary();
         toast("All local data, cache, and offline files have been cleared.");
-        renderUpdatesTab();
+        renderUpdatesTab({ animate: false });
       } catch (err) {
         resetAllBtn.disabled = false;
         resetAllBtn.dataset.armed = "0";
@@ -4100,7 +4133,7 @@ async function renderUpdatesTab({ isTabSwitch = false } = {}) {
     });
   }
 
-  animateSettingsEnter(isTabSwitch);
+  if (animate) animateSettingsEnter(isTabSwitch);
 }
 
 // ---------- Immersive Now Playing Stage ----------
@@ -4121,7 +4154,7 @@ function renderStageDspPills() {
       dsp.setSpatialMode(btn.dataset.stageDsp);
       refreshDspPill();
       if (state.view === "settings" && state.settingsTab === "audio") {
-        renderSoundView();
+        renderSoundView({ animate: false });
       }
     });
   });
