@@ -447,6 +447,8 @@ fn run_engine_worker(
             duration_sec,
         );
         let (tp_db, red_db) = dsp.take_meter();
+        let (enh_active, mud_db, voc_db, sib_db) = dsp.enhancement_telemetry();
+        let spatial_active = dsp.spatial_active_label().to_string();
         if let Ok(mut g) = snap_lock.write() {
             g.available = cfg!(windows);
             g.playing = playing;
@@ -470,6 +472,11 @@ fn run_engine_worker(
             g.windows_effects_active = st.windows_effects_active;
             g.prescan_source = dsp.prescan_source().map(str::to_string);
             g.measured_lufs = dsp.measured_lufs();
+            g.enhancement_active = enh_active;
+            g.spatial_active = spatial_active;
+            g.dyn_eq_mud_db = mud_db;
+            g.dyn_eq_vocal_db = voc_db;
+            g.dyn_eq_sibilance_db = sib_db;
             g.true_peak_db = tp_db;
             g.reduction_db = red_db;
             g.auto_headroom_db = dsp.auto_headroom_db();

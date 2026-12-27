@@ -1,4 +1,6 @@
+use crate::audio::enhancements::AudioEnhancementsEngine;
 use crate::audio::profile::compute_auto_dsp_profile;
+use crate::audio::spatial::SpatialSoundEngine;
 use crate::models::{
     AutoDspProfile, AutoProfileRequest, EngineDspConfig, MirFeatures, TrackAcousticFingerprint,
 };
@@ -366,7 +368,9 @@ struct TruePeakLimiter64 {
     gain: f64,
     was_bypassed: bool,
     attack_coeff: f64,
+    release_fast_coeff: f64,
     release_coeff: f64,
+    env_gain: f64,
     ceiling_lin: f64,
     meter_peak: f64,
     meter_min_gain: f64,
@@ -387,7 +391,9 @@ impl TruePeakLimiter64 {
             gain: 1.0,
             was_bypassed: false,
             attack_coeff: 1.0 - (-1.0 / (lookahead as f64 * 0.45).max(1.0)).exp(),
+            release_fast_coeff: 1.0 - (-1.0 / (sr * 0.035).max(1.0)).exp(),
             release_coeff: 1.0 - (-1.0 / (sr * TRUE_PEAK_RELEASE_SEC).max(1.0)).exp(),
+            env_gain: 1.0,
             ceiling_lin: db_to_lin(ceiling_db),
             meter_peak: 0.0,
             meter_min_gain: 1.0,
@@ -403,6 +409,7 @@ impl TruePeakLimiter64 {
         self.hist_l = [0.0; 4];
         self.hist_r = [0.0; 4];
         self.gain = 1.0;
+        self.env_gain = 1.0;
         self.meter_peak = 0.0;
         self.meter_min_gain = 1.0;
     }
@@ -479,8 +486,16 @@ impl TruePeakLimiter64 {
         };
         if target_gain < self.gain {
             self.gain += (target_gain - self.gain) * self.attack_coeff;
+            self.env_gain += (target_gain - self.env_gain) * (self.release_fast_coeff * 0.5);
         } else {
-            self.gain += (target_gain - self.gain) * self.release_coeff;
+            // Dual-stage program-dependent release: quick 35ms spike recovery, smooth 180ms sustain.
+            self.env_gain += (target_gain - self.env_gain) * self.release_coeff;
+            let rel = if target_gain > self.env_gain + 0.04 {
+                self.release_fast_coeff
+            } else {
+                self.release_coeff
+            };
+            self.gain += (target_gain - self.gain) * rel;
         }
 
         let mut y_l = delayed_l * self.gain;
@@ -1179,6 +1194,8 @@ pub struct RustAudioDsp {
     cf_delay_r: DelayLine,
     cf_delay_samples: usize,
     room: BinauralRoom,
+    enhancements: AudioEnhancementsEngine,
+    spatial3d: SpatialSoundEngine,
     limiter: TruePeakLimiter64,
 
     // Analyzers
@@ -1265,6 +1282,8 @@ impl RustAudioDsp {
             cf_delay_r: DelayLine::new(cf_delay_samples + 4),
             cf_delay_samples,
             room: BinauralRoom::new(sr),
+            enhancements: AudioEnhancementsEngine::new(sr as u32),
+            spatial3d: SpatialSoundEngine::new(sr as u32),
             limiter: TruePeakLimiter64::new(sr, TRUE_PEAK_CEILING_DB),
             mir: PreEqMirAnalyzer::new(sr),
             spectrum: PostDspSpectrumAnalyzer::new(sr),
@@ -1328,6 +1347,8 @@ impl RustAudioDsp {
         self.mir.reset_track();
         self.spectrum.reset();
         self.limiter.reset();
+        self.enhancements.reset();
+        self.spatial3d.reset();
         self.room.clear();
         self.apply_targets(false, 0.03);
     }
@@ -1414,6 +1435,8 @@ impl RustAudioDsp {
     pub fn notify_seek(&mut self) {
         self.mir.reset_for_seek();
         self.limiter.reset();
+        self.enhancements.reset();
+        self.spatial3d.reset();
         self.room.clear();
         self.spectrum.reset();
     }
@@ -1454,6 +1477,14 @@ impl RustAudioDsp {
 
     pub fn take_meter(&mut self) -> (f64, f64) {
         self.limiter.take_meter()
+    }
+
+    pub fn enhancement_telemetry(&self) -> (String, f64, f64, f64) {
+        self.enhancements.telemetry()
+    }
+
+    pub fn spatial_active_label(&self) -> &str {
+        self.spatial3d.active_label()
     }
 
     pub fn spectrum_snapshot(&self) -> Vec<u8> {
@@ -1746,6 +1777,39 @@ impl RustAudioDsp {
             self.master_lin.set_target(master_target, sr, 0.015);
         }
         self.apply_iso_targets(immediate);
+
+        // Configure Stage 2 (Audio Enhancements 2.0) & Stage 3 (3D Spatial Sound)
+        let eff_output = if self.config.output_mode == "auto" {
+            self.detected_form_factor.as_str()
+        } else {
+            self.config.output_mode.as_str()
+        };
+        let resolved_out = match eff_output {
+            "headphones" => "headphones",
+            "small_speakers" => "small_speakers",
+            _ => "speakers",
+        };
+        if bypassed || is_direct {
+            self.enhancements.configure("off", 0.0, resolved_out, 0.5, 0.5);
+            self.spatial3d.configure("off", 0.0, resolved_out);
+        } else {
+            let (sub_hint, voc_hint) = match &self.active_auto_profile {
+                Some(p) => (p.signature.bass, p.signature.vocal),
+                None => (0.45, 0.50),
+            };
+            self.enhancements.configure(
+                &self.config.enhancement_mode,
+                self.config.enhancement_strength,
+                resolved_out,
+                sub_hint,
+                voc_hint,
+            );
+            self.spatial3d.configure(
+                &self.config.spatial_engine,
+                self.config.spatial_depth,
+                resolved_out,
+            );
+        }
     }
 
     fn refresh_filter_coeffs(&mut self) {
@@ -1852,21 +1916,38 @@ impl RustAudioDsp {
             (l, r) = self.iso_low_shelf.process(l, r);
             (l, r) = self.iso_high_shelf.process(l, r);
 
+            // 4b. Stage 2 Built-in Audio Enhancements 2.0 (Virtual Bass + 3-Band Dynamic EQ)
+            (l, r) = self.enhancements.process(l, r);
+
             // 5. Phase-coherent Mid/Side Soundstage Matrix (side > 130 Hz + 3.5 kHz air shelf)
+            let spatial_on = !bypassed
+                && self.config.spatial_mode != "direct"
+                && self.config.spatial_engine != "off"
+                && self.config.spatial_depth > 0.001;
+            let eff_width = if spatial_on {
+                1.0 + (width - 1.0) * 0.35
+            } else {
+                width
+            };
             let mid = 0.5 * (l + r);
             let side_raw = 0.5 * (l - r);
             let side_hp = self.side_bass_hpf.process(side_raw);
-            let side_shaped = self.side_air_shelf.process(side_hp) * width;
+            let side_shaped = self.side_air_shelf.process(side_hp) * eff_width;
             let mut stage_l = mid + side_shaped;
             let mut stage_r = mid - side_shaped;
 
-            // 6. Parallel Sub-Harmonic Exciter (asymmetric even+odd saturation)
-            if sub_punch > 0.001 {
+            // 6. Parallel Sub-Harmonic Exciter (scaled gently when Virtual Bass is active)
+            let enh_on = !bypassed
+                && self.config.spatial_mode != "direct"
+                && self.config.enhancement_mode != "off"
+                && self.config.enhancement_strength > 0.001;
+            let legacy_sub = if enh_on { sub_punch * 0.35 } else { sub_punch };
+            if legacy_sub > 0.001 {
                 let (sl, sr) = self.sub_exc_lpf.process(l, r);
                 let sat = |x: f64| ((1.5 * x + 0.14 * x * x).tanh() / self.sub_shaper_norm) * 0.9;
                 let (bl, br) = self.sub_exc_hpf.process(sat(sl), sat(sr));
                 let (bl, br) = self.sub_exc_band_lpf.process(bl, br);
-                let g = sub_punch * 0.34;
+                let g = legacy_sub * 0.34;
                 stage_l += bl * g;
                 stage_r += br * g;
             }
@@ -1879,9 +1960,10 @@ impl RustAudioDsp {
                 stage_r += (1.25 * hr).tanh() * 0.78 * g;
             }
 
-            // 8. Energy-conserving Bauer Headphone Crossfeed (ITD 0.3ms + ILD 700 Hz)
-            let direct_cf = 1.0 - crossfeed * 0.30;
-            let cross_cf = crossfeed * 0.42;
+            // 8. Legacy Bauer Crossfeed & BinauralRoom attenuate automatically when Spatial 3D is active
+            let eff_cf = if spatial_on { crossfeed * 0.12 } else { crossfeed };
+            let direct_cf = 1.0 - eff_cf * 0.30;
+            let cross_cf = eff_cf * 0.42;
             let cfl = self
                 .cf_delay_l
                 .push_read(self.cf_lpf_l.process(stage_l), self.cf_delay_samples);
@@ -1891,12 +1973,18 @@ impl RustAudioDsp {
             let cf_l = stage_l * direct_cf + cfr * cross_cf;
             let cf_r = stage_r * direct_cf + cfl * cross_cf;
 
-            // 9. Pre-delayed band-limited Binaural Early Reflections + Room Tail
+            // 9. Legacy Early Reflections (avoid double-reverb when Spatial 3D engine runs)
+            let eff_amb = if spatial_on { ambience * 0.15 } else { ambience };
             let (wet_l, wet_r) = self.room.process(cf_l, cf_r, pre_delay_ms);
-            let dry_g = 1.0 - ambience * 0.24;
-            let wet_g = ambience * 0.50;
-            let mix_l = (cf_l * dry_g + wet_l * wet_g) * loudness_lin;
-            let mix_r = (cf_r * dry_g + wet_r * wet_g) * loudness_lin;
+            let dry_g = 1.0 - eff_amb * 0.24;
+            let wet_g = eff_amb * 0.50;
+            let room_l = cf_l * dry_g + wet_l * wet_g;
+            let room_r = cf_r * dry_g + wet_r * wet_g;
+
+            // 9b. Stage 3 Built-in 3D Spatial Sound Engine (HRTF binaural on headphones / speaker-safe stage)
+            let (sp_l, sp_r) = self.spatial3d.process(room_l, room_r);
+            let mix_l = sp_l * loudness_lin;
+            let mix_r = sp_r * loudness_lin;
 
             // 10. 4x Oversampled True-Peak Limiter (-1.2 dBTP) -> Preamp -> Spectrum -> Master Vol
             let (lim_l, lim_r) = self.limiter.process(mix_l, mix_r, bypassed);

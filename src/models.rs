@@ -673,6 +673,22 @@ fn default_auto_intensity() -> String {
     "balanced".to_string()
 }
 
+fn default_enhancement_mode() -> String {
+    "auto".to_string()
+}
+
+fn default_enhancement_strength() -> f64 {
+    0.65
+}
+
+fn default_spatial_engine() -> String {
+    "auto".to_string()
+}
+
+fn default_spatial_depth() -> f64 {
+    0.60
+}
+
 fn default_output_mode() -> String {
     "auto".to_string()
 }
@@ -744,6 +760,14 @@ pub struct EngineDspConfig {
     pub dynamic_loudness: bool,
     #[serde(default = "default_true")]
     pub raw_stream: bool,
+    #[serde(default = "default_enhancement_mode")]
+    pub enhancement_mode: String,
+    #[serde(default = "default_enhancement_strength")]
+    pub enhancement_strength: f64,
+    #[serde(default = "default_spatial_engine")]
+    pub spatial_engine: String,
+    #[serde(default = "default_spatial_depth")]
+    pub spatial_depth: f64,
     #[serde(default = "default_auto_intensity")]
     pub auto_intensity: String,
     #[serde(default = "default_output_mode")]
@@ -767,6 +791,10 @@ impl Default for EngineDspConfig {
             normalize_loudness: true,
             dynamic_loudness: true,
             raw_stream: true,
+            enhancement_mode: default_enhancement_mode(),
+            enhancement_strength: default_enhancement_strength(),
+            spatial_engine: default_spatial_engine(),
+            spatial_depth: default_spatial_depth(),
             auto_intensity: default_auto_intensity(),
             output_mode: default_output_mode(),
             eq_gains: [0.0; 10],
@@ -878,6 +906,16 @@ pub struct EngineStateSnapshot {
     pub prescan_source: Option<String>,
     #[serde(default)]
     pub measured_lufs: Option<f64>,
+    #[serde(default)]
+    pub enhancement_active: String,
+    #[serde(default)]
+    pub spatial_active: String,
+    #[serde(default)]
+    pub dyn_eq_mud_db: f64,
+    #[serde(default)]
+    pub dyn_eq_vocal_db: f64,
+    #[serde(default)]
+    pub dyn_eq_sibilance_db: f64,
     pub true_peak_db: f64,
     pub reduction_db: f64,
     pub auto_headroom_db: f64,
@@ -915,6 +953,11 @@ impl Default for EngineStateSnapshot {
             windows_effects_active: 0,
             prescan_source: None,
             measured_lufs: None,
+            enhancement_active: "off".to_string(),
+            spatial_active: "off".to_string(),
+            dyn_eq_mud_db: 0.0,
+            dyn_eq_vocal_db: 0.0,
+            dyn_eq_sibilance_db: 0.0,
             true_peak_db: -60.0,
             reduction_db: 0.0,
             auto_headroom_db: 0.0,

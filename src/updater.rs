@@ -346,6 +346,38 @@ fn truncate_notes(raw: &str) -> String {
     }
 }
 
+fn pick_latest_beta_release(list: &[serde_json::Value]) -> Option<serde_json::Value> {
+    let mut best: Option<&serde_json::Value> = None;
+    let mut best_ver: Option<&str> = None;
+    for item in list {
+        if item.get("draft").and_then(|v| v.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let tag = item
+            .get("tag_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let is_valid = parse_semver_full(tag).is_some();
+        match (best, best_ver) {
+            (None, _) => {
+                best = Some(item);
+                best_ver = if is_valid { Some(tag) } else { None };
+            }
+            (Some(_), None) if is_valid => {
+                best = Some(item);
+                best_ver = Some(tag);
+            }
+            (Some(_), Some(prev)) if is_valid && is_newer_version(prev, tag) => {
+                best = Some(item);
+                best_ver = Some(tag);
+            }
+            _ => {}
+        }
+    }
+    best.cloned()
+}
+
 struct ExtractedReleaseAssets {
     asset_name: Option<String>,
     asset_url: Option<String>,
@@ -727,10 +759,7 @@ impl AppUpdater {
 
         let chosen_json = if is_github && channel == "beta" {
             let list = raw_json.as_array().cloned().unwrap_or_default();
-            let picked = list.into_iter().find(|item| {
-                !item.get("draft").and_then(|v| v.as_bool()).unwrap_or(false)
-            });
-            match picked {
+            match pick_latest_beta_release(&list) {
                 Some(rel) => rel,
                 None => {
                     return Ok(error_result(
@@ -1276,5 +1305,24 @@ mod tests {
         });
         let extracted_setup_only = extract_github_assets(&setup_only);
         assert_eq!(extracted_setup_only.asset_name, None);
+    }
+
+    #[test]
+    fn beta_channel_picks_highest_semver_non_draft_release() {
+        use super::pick_latest_beta_release;
+        let list = vec![
+            serde_json::json!({ "tag_name": "v1.0.3", "prerelease": false, "draft": false }),
+            serde_json::json!({ "tag_name": "v1.1.0-beta.1", "prerelease": true, "draft": false }),
+            serde_json::json!({ "tag_name": "v1.2.0", "prerelease": false, "draft": true }),
+        ];
+        let picked = pick_latest_beta_release(&list).expect("should pick beta");
+        assert_eq!(picked["tag_name"].as_str(), Some("v1.1.0-beta.1"));
+
+        let stable_beats_beta = vec![
+            serde_json::json!({ "tag_name": "v1.1.0-beta.1", "prerelease": true, "draft": false }),
+            serde_json::json!({ "tag_name": "v1.1.0", "prerelease": false, "draft": false }),
+        ];
+        let picked2 = pick_latest_beta_release(&stable_beats_beta).expect("should pick stable");
+        assert_eq!(picked2["tag_name"].as_str(), Some("v1.1.0"));
     }
 }

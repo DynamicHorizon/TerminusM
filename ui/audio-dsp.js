@@ -33,6 +33,22 @@ export const CROSSFADE_OPTIONS = [
   { value: 8, label: "8s · Long" },
 ];
 
+export const ENHANCEMENT_MODES = [
+  { id: "auto", label: "Auto Adaptive (Recommended)", desc: "Balances virtual bass and dynamic EQ for your speaker or headphones" },
+  { id: "bass_rich", label: "Bass Rich · Full Body", desc: "Stronger psychoacoustic bass harmonics for small speakers & earbuds" },
+  { id: "vocal_clarity", label: "Vocal Clarity · Smooth", desc: "Lifts recessed vocals while taming harsh sibilance" },
+  { id: "studio_master", label: "Studio Master", desc: "Balanced mastering Dynamic EQ with subtle low-end weight" },
+  { id: "off", label: "Off", desc: "Bypass built-in Audio Enhancements" },
+];
+
+export const SPATIAL_ENGINE_MODES = [
+  { id: "auto", label: "Auto (HRTF / Speaker Stage)", desc: "Uses binaural HRTF on headphones and phase-safe stage on speakers" },
+  { id: "studio_nearfield", label: "Studio Nearfield", desc: "Natural monitor-speaker feel in an acoustic room" },
+  { id: "cinema_wide", label: "Cinema 3D Wide", desc: "Expanded surround stage with controlled depth" },
+  { id: "concert_hall", label: "Concert Hall", desc: "Spacious venue reflections with clear lead vocals" },
+  { id: "off", label: "Off", desc: "Standard stereo output" },
+];
+
 function defaultEngineMode() {
   return typeof window !== "undefined" && window.ipc ? "rust_shared" : "webview";
 }
@@ -188,6 +204,10 @@ function defaultConfig(modeId = "auto") {
     normalizeLoudness: true,
     dynamicLoudness: true,
     rawStream: true,
+    enhancementMode: "auto",
+    enhancementStrength: 0.65,
+    spatialEngine: "auto",
+    spatialDepth: 0.6,
     autoIntensity: "balanced",
     outputMode: "auto",
     crossfadeSec: 3,
@@ -277,6 +297,16 @@ function loadConfig() {
     const crossfadeSec = [0, 2, 3, 5, 8].includes(Number(parsed.crossfadeSec))
       ? Number(parsed.crossfadeSec)
       : def.crossfadeSec;
+    const enhancementMode = ["auto", "bass_rich", "vocal_clarity", "studio_master", "off"].includes(
+      parsed.enhancementMode
+    )
+      ? parsed.enhancementMode
+      : "auto";
+    const spatialEngine = ["auto", "studio_nearfield", "cinema_wide", "concert_hall", "off"].includes(
+      parsed.spatialEngine
+    )
+      ? parsed.spatialEngine
+      : "auto";
     return {
       engineMode,
       spatialMode: mode,
@@ -294,6 +324,10 @@ function loadConfig() {
         typeof parsed.dynamicLoudness === "boolean" ? parsed.dynamicLoudness : true,
       rawStream:
         typeof parsed.rawStream === "boolean" ? parsed.rawStream : true,
+      enhancementMode,
+      enhancementStrength: clamp(parsed.enhancementStrength, 0.0, 1.0, 0.65),
+      spatialEngine,
+      spatialDepth: clamp(parsed.spatialDepth, 0.0, 1.0, 0.6),
       autoIntensity: intensity,
       outputMode,
       crossfadeSec,
@@ -486,6 +520,11 @@ export class TerminusAudioDSP {
       windowsEffectsActive: 0,
       prescanSource: null,
       measuredLufs: null,
+      enhancementActive: "off",
+      spatialActive: "off",
+      dynEqMudDb: 0,
+      dynEqVocalDb: 0,
+      dynEqSibilanceDb: 0,
       truePeakDb: -60,
       reductionDb: 0,
       autoHeadroomDb: 0,
@@ -525,6 +564,10 @@ export class TerminusAudioDSP {
       normalizeLoudness: Boolean(c.normalizeLoudness),
       dynamicLoudness: Boolean(c.dynamicLoudness),
       rawStream: Boolean(c.rawStream ?? true),
+      enhancementMode: c.enhancementMode || "auto",
+      enhancementStrength: clamp(c.enhancementStrength, 0.0, 1.0, 0.65),
+      spatialEngine: c.spatialEngine || "auto",
+      spatialDepth: clamp(c.spatialDepth, 0.0, 1.0, 0.6),
       autoIntensity: c.autoIntensity || "balanced",
       outputMode: c.outputMode || "auto",
       eqGains: Array.isArray(c.eqGains) && c.eqGains.length === 10
@@ -588,6 +631,11 @@ export class TerminusAudioDSP {
       windowsEffectsActive: Number(snap.windowsEffectsActive) || 0,
       prescanSource: snap.prescanSource || null,
       measuredLufs: Number.isFinite(snap.measuredLufs) ? Number(snap.measuredLufs) : null,
+      enhancementActive: snap.enhancementActive || "off",
+      spatialActive: snap.spatialActive || "off",
+      dynEqMudDb: Number.isFinite(snap.dynEqMudDb) ? Number(snap.dynEqMudDb) : 0,
+      dynEqVocalDb: Number.isFinite(snap.dynEqVocalDb) ? Number(snap.dynEqVocalDb) : 0,
+      dynEqSibilanceDb: Number.isFinite(snap.dynEqSibilanceDb) ? Number(snap.dynEqSibilanceDb) : 0,
       truePeakDb: Number.isFinite(snap.truePeakDb) ? snap.truePeakDb : -60,
       reductionDb: Number.isFinite(snap.reductionDb) ? snap.reductionDb : 0,
       autoHeadroomDb: Number.isFinite(snap.autoHeadroomDb) ? snap.autoHeadroomDb : 0,
@@ -1588,6 +1636,32 @@ export class TerminusAudioDSP {
     if (this.isNativeEngine()) {
       this.syncToNativeEngine(true);
     }
+  }
+
+  setEnhancementMode(mode) {
+    if (!["auto", "bass_rich", "vocal_clarity", "studio_master", "off"].includes(mode)) return;
+    this.config.enhancementMode = mode;
+    this.save();
+    if (this.isNativeEngine()) this.syncToNativeEngine(true);
+  }
+
+  setEnhancementStrength(val) {
+    this.config.enhancementStrength = clamp(val, 0.0, 1.0, 0.65);
+    this.save();
+    if (this.isNativeEngine()) this.syncToNativeEngine(false);
+  }
+
+  setSpatialEngine(mode) {
+    if (!["auto", "studio_nearfield", "cinema_wide", "concert_hall", "off"].includes(mode)) return;
+    this.config.spatialEngine = mode;
+    this.save();
+    if (this.isNativeEngine()) this.syncToNativeEngine(true);
+  }
+
+  setSpatialDepth(val) {
+    this.config.spatialDepth = clamp(val, 0.0, 1.0, 0.6);
+    this.save();
+    if (this.isNativeEngine()) this.syncToNativeEngine(false);
   }
 
   promoteAutoToManual() {

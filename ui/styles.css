@@ -2020,6 +2020,133 @@ html.is-desktop .window-controls {
   font-weight: 600;
 }
 
+.studio-systems-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.studio-system-row {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--rule);
+  background: var(--bg-ground);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.studio-system-row:hover {
+  border-color: var(--rule-strong);
+}
+
+.studio-system-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.studio-system-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid var(--rule-strong);
+  background: var(--bg-surface);
+  color: var(--accent-ink);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.studio-system-icon svg {
+  width: 17px;
+  height: 17px;
+}
+
+.studio-system-meta {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.studio-system-title {
+  font-size: 0.9rem;
+  font-weight: 650;
+  color: var(--ink-primary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.studio-system-desc {
+  margin-top: 2px;
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: var(--ink-secondary);
+}
+
+.studio-system-controls {
+  flex: 0 0 240px;
+  max-width: 100%;
+}
+
+.studio-system-controls .settings-select {
+  width: 100%;
+}
+
+.studio-spatial-pill {
+  height: 18px;
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--rule-strong);
+  background: var(--bg-surface);
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  display: inline-flex;
+  align-items: center;
+}
+
+.studio-spatial-pill.is-active {
+  border-color: rgba(54, 211, 153, 0.42);
+  background: var(--ok-tint);
+  color: var(--ok);
+}
+
+.studio-system-slider-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--rule);
+}
+
+.studio-system-readout,
+.studio-system-hint {
+  font-size: 0.73rem;
+  color: var(--ink-muted);
+}
+
+.studio-system-strength {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  min-width: 220px;
+}
+
+.studio-system-strength .dsp-range {
+  width: 120px;
+}
+
 .auto-sig-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));

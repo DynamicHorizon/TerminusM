@@ -3,6 +3,19 @@
 All notable changes to **TerminusM** are documented here.
 GitHub Releases use the `### New Features`, `### Improvements`, and `### Bug Fixes` headings so the in-app updater renders structured changelogs automatically.
 
+## [1.1.0-beta.1] - 2026-12-27
+
+### New Features
+- **Built-in Audio Enhancements 2.0** (no admin/APO driver required): adds **Psychoacoustic Virtual Bass** (2nd/3rd harmonic synthesis, DC-free 75–220 Hz) for ordinary speakers and earbuds, plus a **3-Band Real-Time Mastering Dynamic EQ** (`240 Hz` mud control, `2.6 kHz` vocal clarity lift, `7.4 kHz` sibilance/glare tamer) with live readout.
+- **Built-in 3D Spatial Sound Engine**: Woodworth-Schlosberg ITD fractional delay, spherical-head shadow filtering, diffuse-field pinna cues, and 6-tap early reflections (`Studio Nearfield`, `Cinema 3D Wide`, `Concert Hall`) for headphones — automatically switching to a phase-safe stereo stage on speakers.
+- **Windows Clean-Path Guard (`AUDCLNT_STREAMOPTIONS_RAW`)**: requests WASAPI RAW stream bypass in Shared mode to prevent double-processing with Realtek/Nahimic/Windows enhancements, with live `BIT-PERFECT` / `CLEAN PATH · RAW` / `WINDOWS FX (N)` status badge.
+- **Instant Pre-Scan LUFS & SQLite Acoustic Cache**: multi-slice **ITU-R BS.1770-4** loudness and spectral fingerprinting cached locally in SQLite (`track_acoustic_signatures`) so **Smart Studio (Auto)** locks at `0:00` on repeat plays and pre-scans queued tracks during preload.
+
+### Improvements
+- **Slew-Rate Limited Mastering Morphing**: caps Auto EQ/stage slope (`1.8 dB/s`, `2.4 dB/s` on section shifts) for imperceptible transitions, plus dual-stage program-dependent True-Peak Limiter release (`35 ms` transient / `180 ms` sustain).
+- **Windows-11-style Studio Systems UI**: clean **Audio enhancements** & **Spatial sound** rows inside **Settings → Sound** with per-system mode pickers and strength/depth sliders; legacy crossfeed/room automatically attenuate when Spatial 3D is active to prevent double-reverb.
+- **Instant Auto-Save Updates Channel**: switching **Stable / Beta** or **Auto-check on startup** saves immediately and re-checks updates right away (removed standalone Save button; moved `Save Source` inside Advanced). Beta channel now picks the highest semver non-draft release.
+
 ## [1.0.2] - 2026-12-27
 
 ### Bug Fixes

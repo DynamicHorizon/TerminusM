@@ -30,10 +30,12 @@ import {
   AUTO_INTENSITIES,
   CROSSFADE_OPTIONS,
   ENGINE_MODES,
+  ENHANCEMENT_MODES,
   EQ_FREQUENCIES,
   EQ_LABELS,
   EQ_PRESETS,
   OUTPUT_MODES,
+  SPATIAL_ENGINE_MODES,
   SPATIAL_PRESETS,
   TerminusAudioDSP,
 } from "/audio-dsp.js";
@@ -46,7 +48,7 @@ import {
   ThemeManager,
 } from "/themes.js";
 
-const APP_VERSION_LABEL = "v1.0.2";
+const APP_VERSION_LABEL = "v1.1.0-beta.1";
 const SESSION_STORAGE_KEY = "terminusm_playback_session";
 const MAX_CLIENT_SESSION_QUEUE = 50;
 const themeManager = new ThemeManager();
@@ -802,6 +804,8 @@ const ICONS = {
   refresh: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>`,
   downloadCloud: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="M12 12v9"/><path d="m8 17 4 4 4-4"/></svg>`,
   plus: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>`,
+  sparkles: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z"/><path d="M5 3v4M3 5h4M19 17v4M17 19h4"/></svg>`,
+  spatial: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3"/></svg>`,
   externalLink: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>`,
 };
 
@@ -2620,6 +2624,30 @@ function resolvePathBadgeInfo() {
   return null;
 }
 
+function formatSpatialActiveLabel() {
+  const act = dsp.nativeTelemetry?.spatialActive || "off";
+  const map = {
+    hrtf_nearfield: "HRTF NEARFIELD",
+    hrtf_cinema: "HRTF CINEMA 3D",
+    hrtf_hall: "HRTF HALL",
+    speaker_stage: "SPEAKER STAGE",
+    speaker_nearfield: "SPEAKER STAGE",
+    speaker_cinema: "SPEAKER WIDE",
+    speaker_hall: "SPEAKER HALL",
+    off: "OFF",
+  };
+  return map[act] || act.toUpperCase().replace(/_/g, " ");
+}
+
+function formatDynEqReadout() {
+  const t = dsp.nativeTelemetry || {};
+  const mud = Number(t.dynEqMudDb || 0);
+  const voc = Number(t.dynEqVocalDb || 0);
+  const sib = Number(t.dynEqSibilanceDb || 0);
+  const fmt = (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}`;
+  return `Mud ${fmt(mud)} · Vocal ${fmt(voc)} · Sibilance ${fmt(sib)} dB`;
+}
+
 function formatMeasuredLufsLabel() {
   const lufs = dsp.nativeTelemetry?.measuredLufs;
   if (!Number.isFinite(lufs)) return "";
@@ -2703,6 +2731,14 @@ function updateAutoSoundSlots(profile) {
     const measuredLbl = formatMeasuredLufsLabel();
     trackLufsWrap.hidden = !measuredLbl;
     if (measuredLbl) trackLufsEl.textContent = measuredLbl;
+  }
+  const dynEqEl = document.getElementById("dsp-dyneq-readout");
+  if (dynEqEl) dynEqEl.textContent = formatDynEqReadout();
+  const spActEl = document.getElementById("dsp-spatial-active-badge");
+  if (spActEl) {
+    const act = dsp.nativeTelemetry?.spatialActive || "off";
+    spActEl.textContent = formatSpatialActiveLabel();
+    spActEl.classList.toggle("is-active", act !== "off");
   }
   if (rateEl) {
     rateEl.textContent = formatRateLabel(state.currentAudioMeta);
@@ -2915,6 +2951,18 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
       `<option value="${item.id}" ${cfg.outputMode === item.id ? "selected" : ""}>${esc(item.label)}</option>`
   ).join("");
 
+  const enhOpts = ENHANCEMENT_MODES.map(
+    (item) =>
+      `<option value="${item.id}" ${(cfg.enhancementMode || "auto") === item.id ? "selected" : ""}>${esc(item.label)}</option>`
+  ).join("");
+  const spatialEngOpts = SPATIAL_ENGINE_MODES.map(
+    (item) =>
+      `<option value="${item.id}" ${(cfg.spatialEngine || "auto") === item.id ? "selected" : ""}>${esc(item.label)}</option>`
+  ).join("");
+  const enhStrengthPct = Math.round((cfg.enhancementStrength ?? 0.65) * 100);
+  const spatialDepthPct = Math.round((cfg.spatialDepth ?? 0.6) * 100);
+  const spatialAct = dsp.nativeTelemetry?.spatialActive || "off";
+
   const eqOpts = Object.entries(EQ_PRESETS)
     .map(([k, p]) => `<option value="${k}" ${cfg.eqPreset === k ? "selected" : ""}>${esc(p.name)}</option>`)
     .join("");
@@ -2992,6 +3040,56 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
                 ? "Play any track for continuous spectral, stage, and hardware adaptation."
                 : "Switch back to Smart Studio (Auto) for automatic per-track tuning."
           )}</p>
+        </section>
+
+        <section class="sound-card" aria-label="Built-in Studio Systems">
+          <div class="sound-card-head">
+            <h2 class="sound-card-title" style="margin:0">Built-in Studio Systems</h2>
+            <span class="version-pill" style="font-size:0.68rem">IN-APP · NO ADMIN</span>
+          </div>
+          <div class="studio-systems-list">
+            <div class="studio-system-row">
+              <div class="studio-system-head">
+                <div class="studio-system-icon" aria-hidden="true">${ICONS.sparkles}</div>
+                <div class="studio-system-meta">
+                  <div class="studio-system-title">Audio enhancements</div>
+                  <div class="studio-system-desc">Psychoacoustic virtual bass &amp; 3-band mastering Dynamic EQ — lifts ordinary speakers and earbuds cleanly.</div>
+                </div>
+                <div class="studio-system-controls">
+                  <select class="settings-select" id="dsp-enhancement-select" aria-label="Audio Enhancements">${enhOpts}</select>
+                </div>
+              </div>
+              <div class="studio-system-slider-row">
+                <span class="dsp-mono-val studio-system-readout" id="dsp-dyneq-readout">${esc(formatDynEqReadout())}</span>
+                <label class="studio-system-strength">
+                  <span>Strength</span>
+                  <input type="range" class="dsp-range" id="dsp-enhancement-strength" min="0" max="1" step="0.01" value="${cfg.enhancementStrength ?? 0.65}" ${(cfg.enhancementMode || "auto") === "off" ? "disabled" : ""} aria-label="Audio Enhancement Strength" />
+                  <span class="dsp-mono-val" id="dsp-enhancement-strength-val">${enhStrengthPct}%</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="studio-system-row">
+              <div class="studio-system-head">
+                <div class="studio-system-icon" aria-hidden="true">${ICONS.spatial}</div>
+                <div class="studio-system-meta">
+                  <div class="studio-system-title">Spatial sound <span class="studio-spatial-pill ${spatialAct !== "off" ? "is-active" : ""}" id="dsp-spatial-active-badge">${esc(formatSpatialActiveLabel())}</span></div>
+                  <div class="studio-system-desc">Built-in 3D HRTF binaural virtualization for headphones, with automatic speaker-safe stage protection.</div>
+                </div>
+                <div class="studio-system-controls">
+                  <select class="settings-select" id="dsp-spatial-engine-select" aria-label="Spatial Sound">${spatialEngOpts}</select>
+                </div>
+              </div>
+              <div class="studio-system-slider-row">
+                <span class="studio-system-hint">No Microsoft Store license or Windows APO driver required.</span>
+                <label class="studio-system-strength">
+                  <span>Depth</span>
+                  <input type="range" class="dsp-range" id="dsp-spatial-depth" min="0" max="1" step="0.01" value="${cfg.spatialDepth ?? 0.6}" ${(cfg.spatialEngine || "auto") === "off" ? "disabled" : ""} aria-label="Spatial Sound Depth" />
+                  <span class="dsp-mono-val" id="dsp-spatial-depth-val">${spatialDepthPct}%</span>
+                </label>
+              </div>
+            </div>
+          </div>
         </section>
 
         <section class="telemetry-strip" aria-label="Live audio telemetry">
@@ -3187,6 +3285,34 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
     dsp.setOutputMode(e.target.value);
     const outEl = document.getElementById("auto-output-badge");
     if (outEl) outEl.textContent = resolveCurrentOutputLabel();
+  });
+
+  document.getElementById("dsp-enhancement-select")?.addEventListener("change", (e) => {
+    dsp.setEnhancementMode(e.target.value);
+    const sl = document.getElementById("dsp-enhancement-strength");
+    if (sl) sl.disabled = e.target.value === "off";
+    toast(`Audio Enhancements: ${e.target.selectedOptions?.[0]?.textContent || e.target.value}`);
+  });
+
+  document.getElementById("dsp-enhancement-strength")?.addEventListener("input", (e) => {
+    const val = Number(e.target.value);
+    dsp.setEnhancementStrength(val);
+    const lbl = document.getElementById("dsp-enhancement-strength-val");
+    if (lbl) lbl.textContent = `${Math.round(val * 100)}%`;
+  });
+
+  document.getElementById("dsp-spatial-engine-select")?.addEventListener("change", (e) => {
+    dsp.setSpatialEngine(e.target.value);
+    const sl = document.getElementById("dsp-spatial-depth");
+    if (sl) sl.disabled = e.target.value === "off";
+    toast(`Spatial Sound: ${e.target.selectedOptions?.[0]?.textContent || e.target.value}`);
+  });
+
+  document.getElementById("dsp-spatial-depth")?.addEventListener("input", (e) => {
+    const val = Number(e.target.value);
+    dsp.setSpatialDepth(val);
+    const lbl = document.getElementById("dsp-spatial-depth-val");
+    if (lbl) lbl.textContent = `${Math.round(val * 100)}%`;
   });
 
   document.getElementById("dsp-iso-toggle")?.addEventListener("change", (e) => {
@@ -4000,12 +4126,12 @@ async function renderUpdatesTab({ isTabSwitch = false, animate = true } = {}) {
               <summary>Advanced: Custom update source</summary>
               <div class="settings-field" style="margin-top:8px">
                 <label for="update-source-input">GitHub <code>owner/repo</code> or HTTPS JSON URL</label>
-                <input id="update-source-input" type="text" class="settings-input" value="${esc(info.updateSource || "")}" placeholder="${esc(defaultSrc)}" />
+                <div style="display:flex;gap:8px;align-items:center">
+                  <input id="update-source-input" type="text" class="settings-input" style="flex:1" value="${esc(info.updateSource || "")}" placeholder="${esc(defaultSrc)}" />
+                  <button type="button" class="btn btn-secondary btn-sm" id="save-update-cfg-btn">Save Source</button>
+                </div>
               </div>
             </details>
-            <div style="display:flex;gap:8px;justify-content:flex-end">
-              <button type="button" class="btn btn-secondary btn-sm" id="save-update-cfg-btn">Save Update Settings</button>
-            </div>
           </div>
         </section>
 
@@ -4014,7 +4140,7 @@ async function renderUpdatesTab({ isTabSwitch = false, animate = true } = {}) {
           <div class="about-kv-list">
             <div class="about-kv-row">
               <span class="about-kv-key">Version</span>
-              <span class="about-kv-val">v${esc(info.version)} (Official Release)</span>
+              <span class="about-kv-val">v${esc(info.version)} (${info.version.includes("-") ? "Beta Pre-release" : "Official Release"})</span>
             </div>
             <div class="about-kv-row">
               <span class="about-kv-key">Runtime</span>
@@ -4136,7 +4262,7 @@ async function renderUpdatesTab({ isTabSwitch = false, animate = true } = {}) {
     }
   });
 
-  document.getElementById("save-update-cfg-btn")?.addEventListener("click", async () => {
+  const persistUpdatePrefs = async ({ triggerCheck = false, note = "" } = {}) => {
     const updateSource = document.getElementById("update-source-input")?.value?.trim() || "";
     const updateChannel = document.getElementById("update-channel-select")?.value || "stable";
     const autoCheckUpdates = Boolean(document.getElementById("update-autocheck-toggle")?.checked);
@@ -4146,11 +4272,54 @@ async function renderUpdatesTab({ isTabSwitch = false, animate = true } = {}) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ updateSource, updateChannel, autoCheckUpdates }),
       });
-      toast("Update settings saved locally.");
-      renderUpdatesTab({ animate: false });
+      if (note) toast(note);
+      if (triggerCheck) {
+        state.updateCheckState = { loading: true, result: null };
+        renderUpdatesTab({ animate: false });
+        try {
+          const res = await apiFetch("/api/app/check-update", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              sourceOverride: updateSource || null,
+              channelOverride: updateChannel,
+              force: true,
+            }),
+          });
+          state.updateCheckState = { loading: false, result: res };
+          syncSettingsUpdateBadge(res);
+          if (res.status !== "not_configured" && res.status !== "error") {
+            state.appInfo = await apiFetch("/api/app/info").catch(() => state.appInfo);
+          }
+        } catch (err) {
+          state.updateCheckState = {
+            loading: false,
+            result: { status: "error", message: err.message },
+          };
+        }
+        if (state.view === "settings" && state.settingsTab === "updates") {
+          renderUpdatesTab({ animate: false });
+        }
+      }
     } catch (err) {
       toast(err.message, true);
     }
+  };
+
+  document.getElementById("update-channel-select")?.addEventListener("change", (e) => {
+    const label = e.target.value === "beta" ? "Beta (Pre-releases)" : "Stable (Recommended)";
+    persistUpdatePrefs({ triggerCheck: true, note: `Switched to ${label} channel — checking…` });
+  });
+
+  document.getElementById("update-autocheck-toggle")?.addEventListener("change", (e) => {
+    persistUpdatePrefs({
+      triggerCheck: false,
+      note: e.target.checked ? "Auto-check on startup enabled." : "Auto-check on startup disabled.",
+    });
+  });
+
+  document.getElementById("save-update-cfg-btn")?.addEventListener("click", () => {
+    persistUpdatePrefs({ triggerCheck: false, note: "Custom update source saved." });
   });
 
   document.getElementById("open-release-btn")?.addEventListener("click", () => {
