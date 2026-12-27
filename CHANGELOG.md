@@ -3,6 +3,13 @@
 All notable changes to **TerminusM** are documented here.
 GitHub Releases use the `### New Features`, `### Improvements`, and `### Bug Fixes` headings so the in-app updater renders structured changelogs automatically.
 
+## [1.0.2] - 2026-12-27
+
+### Bug Fixes
+- Fixed the **Updates** page bouncing and re-animating every 350 ms during download by updating the progress bar, percentage, bytes, and speed in place without rebuilding the DOM.
+- Compacted the **Up to Date** card by hiding the download-size pill when already on the latest version and folding installed release notes into a collapsed `View release notes` toggle.
+- Rendered inline Markdown (`**bold**` and `` `code` ``) safely inside changelog items instead of showing literal symbols, and filtered out empty changelog sections so patch releases display only **Bug Fixes**.
+
 ## [1.0.1] - 2026-12-27
 
 ### New Features
