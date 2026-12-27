@@ -4556,6 +4556,56 @@ html.is-desktop .desktop-only-inline {
   color: var(--ink-secondary);
 }
 
+.changelog-list strong {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.changelog-list code {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--bg-inset);
+  border: 1px solid var(--rule);
+  color: var(--ink-primary);
+}
+
+.changelog-collapse {
+  margin-top: 8px;
+}
+
+.changelog-collapse > summary {
+  cursor: pointer;
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  padding: 3px 0;
+  transition: color 140ms ease;
+}
+
+.changelog-collapse > summary:hover {
+  color: var(--ink-primary);
+}
+
+.changelog-collapse > summary::-webkit-details-marker {
+  display: none;
+}
+
+.changelog-collapse > summary::before {
+  content: "▸";
+  font-size: 0.7rem;
+  transition: transform 140ms ease;
+}
+
+.changelog-collapse[open] > summary::before {
+  transform: rotate(90deg);
+}
+
 .update-progress-wrap {
   margin-top: 8px;
   padding: 10px 12px;

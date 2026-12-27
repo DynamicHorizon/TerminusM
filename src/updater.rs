@@ -1172,6 +1172,32 @@ mod tests {
     }
 
     #[test]
+    fn bugfix_only_changelog_emits_only_fixed_section() {
+        let only_fixes = "\
+### Bug Fixes
+- Stopped update download progress from re-animating the view
+";
+        let secs = parse_changelog_sections(only_fixes);
+        assert_eq!(secs.len(), 1);
+        assert_eq!(secs[0].kind, "fixed");
+        assert_eq!(secs[0].items.len(), 1);
+
+        let with_empty_headers = "\
+### New Features
+
+### Improvements
+
+### Bug Fixes
+- Fixed progress bar bounce during download
+- Compacted Up to Date release notes
+";
+        let secs2 = parse_changelog_sections(with_empty_headers);
+        assert_eq!(secs2.len(), 1);
+        assert_eq!(secs2[0].kind, "fixed");
+        assert_eq!(secs2[0].items.len(), 2);
+    }
+
+    #[test]
     fn parses_sha256sums_manifest() {
         let valid_hash = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
         let sums = format!(

@@ -3618,8 +3618,19 @@ function formatBytesMb(bytes) {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function formatInlineChangelogMarkdown(raw) {
+  const safe = esc(raw);
+  return safe.replace(/`([^`\n]+)`|\*\*([^*\n]+)\*\*/g, (_, code, bold) => {
+    if (code !== undefined) return `<code>${code}</code>`;
+    return `<strong>${bold}</strong>`;
+  });
+}
+
 function renderChangelogSectionsHtml(sections, fallbackNotes) {
-  if (Array.isArray(sections) && sections.length) {
+  const validSections = Array.isArray(sections)
+    ? sections.filter((s) => Array.isArray(s?.items) && s.items.length > 0)
+    : [];
+  if (validSections.length) {
     const labelMap = {
       added: "NEW",
       improved: "IMPROVED",
@@ -3627,10 +3638,10 @@ function renderChangelogSectionsHtml(sections, fallbackNotes) {
       notes: "NOTES",
     };
     return `<div class="changelog-sections">
-      ${sections
+      ${validSections
         .map((sec) => {
           const kind = ["added", "improved", "fixed", "notes"].includes(sec.kind) ? sec.kind : "notes";
-          const items = (sec.items || []).map((item) => `<li>${esc(item)}</li>`).join("");
+          const items = sec.items.map((item) => `<li>${formatInlineChangelogMarkdown(item)}</li>`).join("");
           return `<div class="changelog-group">
             <div class="changelog-group-head">
               <span class="changelog-badge is-${kind}">${labelMap[kind]}</span>
@@ -3822,7 +3833,7 @@ async function renderUpdatesTab({ isTabSwitch = false, animate = true } = {}) {
       metaPills.push(`<span class="update-meta-pill">${esc(dt.toLocaleDateString())}</span>`);
     }
   }
-  if (result?.assetSize > 0) {
+  if (result?.status === "update_available" && result?.assetSize > 0) {
     metaPills.push(`<span class="update-meta-pill">${esc(formatBytesMb(result.assetSize))}</span>`);
   }
   if (result?.fromCache) {
@@ -3872,6 +3883,15 @@ async function renderUpdatesTab({ isTabSwitch = false, animate = true } = {}) {
     ? `<button type="button" class="btn btn-secondary btn-sm" id="open-release-btn">${ICONS.externalLink}<span>Open Release Page</span></button>`
     : "";
 
+  const changelogHtml = renderChangelogSectionsHtml(result?.sections, result?.releaseNotes);
+  const bannerChangelogHtml =
+    result?.status === "up_to_date" && changelogHtml
+      ? `<details class="changelog-collapse">
+           <summary>View v${esc(result.latestVersion || info.version)} release notes</summary>
+           ${changelogHtml}
+         </details>`
+      : changelogHtml;
+
   els.viewRoot.innerHTML = `
     <div class="settings-shell">
       ${renderSettingsShellHeader()}
@@ -3887,7 +3907,7 @@ async function renderUpdatesTab({ isTabSwitch = false, animate = true } = {}) {
               <div class="update-status-title">${esc(bannerTitle)}</div>
               <p class="update-status-msg">${esc(bannerMsg)}</p>
               ${metaPills.length ? `<div class="update-meta-pills">${metaPills.join("")}</div>` : ""}
-              ${renderChangelogSectionsHtml(result?.sections, result?.releaseNotes)}
+              ${bannerChangelogHtml}
             </div>
             ${progressHtml}
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
