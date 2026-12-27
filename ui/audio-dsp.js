@@ -50,15 +50,15 @@ export const SPATIAL_ENGINE_MODES = [
 ];
 
 export const DSP_ENGINE_STYLES = [
-  { id: "studio", label: "Studio Adaptive (Expressive)" },
-  { id: "reference", label: "Audiophile Reference (Transparent)" },
+  { id: "studio", label: "Studio Adaptive" },
+  { id: "reference", label: "Audiophile Reference" },
 ];
 
 export const TASTE_PRESETS = [
   { id: "harman", label: "Harman Balanced", bassBiasDb: 0, vocalBiasDb: 0, trebleTiltDb: 0, stageBias: 0 },
-  { id: "reference", label: "Audiophile Reference", bassBiasDb: -0.8, vocalBiasDb: 0.2, trebleTiltDb: 0.4, stageBias: -0.06 },
+  { id: "reference", label: "Reference Flat", bassBiasDb: -0.8, vocalBiasDb: 0.2, trebleTiltDb: 0.4, stageBias: -0.06 },
   { id: "warm", label: "Warm Analog", bassBiasDb: 0.9, vocalBiasDb: 0.3, trebleTiltDb: -0.9, stageBias: 0 },
-  { id: "vivid", label: "Vivid / Bass-Forward", bassBiasDb: 1.4, vocalBiasDb: 0.3, trebleTiltDb: 1.0, stageBias: 0.1 },
+  { id: "vivid", label: "Vivid Bass", bassBiasDb: 1.4, vocalBiasDb: 0.3, trebleTiltDb: 1.0, stageBias: 0.1 },
   { id: "custom", label: "Custom (Calibrated)", bassBiasDb: 0, vocalBiasDb: 0, trebleTiltDb: 0, stageBias: 0 },
 ];
 

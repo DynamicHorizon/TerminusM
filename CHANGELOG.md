@@ -3,6 +3,19 @@
 All notable changes to **TerminusM** are documented here.
 GitHub Releases use the `### New Features`, `### Improvements`, and `### Bug Fixes` headings so the in-app updater renders structured changelogs automatically.
 
+## [1.1.0-beta.4] - 2026-12-27
+
+### New Features
+- **Anime.js Animated Studio Dropdowns**: upgraded dropdowns across Settings and Offline (`outExpo` popover reveal, staggered option arrival, rotating chevron, smart viewport flip, full keyboard navigation, and `prefers-reduced-motion` support) while keeping native `<select>` state intact.
+- **Smooth Drawer Reveals**: added subtle Anime.js transitions when expanding `<details>` sections in **Settings → Sound**.
+
+### Improvements
+- **Distilled Settings → Sound Layout**: reorganized into a calm 3-tier hierarchy — a compact Hero with integrated **Live Signal** (5-bar MIR, character notes, Dynamic EQ readout, and single-row 5-cell telemetry bar), one flat hairline-divided **Listening & Spatial** card, and 2 collapsed drawers (`Hardware, Volume & Protection` and `Custom Equalizer & Soundstage`).
+- Shortened dropdown and telemetry labels (`Studio Adaptive`, `Smart Studio (Auto)`, `Harman Balanced`, `Auto Opus`, `48 kHz · 2ch`) and aligned Hero controls cleanly with zero truncation.
+
+### Bug Fixes
+- Fixed the **Now Playing** side panel (`#side-drawer`) overlapping main content at `1080px–1279px` / 125% DPI viewports; it now docks cleanly side-by-side down to `1080px` and auto-collapses below `1080px`.
+
 ## [1.1.0-beta.3] - 2026-12-27
 
 ### New Features

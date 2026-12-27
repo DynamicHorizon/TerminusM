@@ -1,11 +1,15 @@
 import {
   AcousticSpectrum,
+  animateDetailsReveal,
   animateGridCards,
   animateHeadingReveal,
   animateListRows,
   animateNowPlayingSwap,
   animatePopoverIn,
   animateSectionHeaders,
+  animateSelectConfirm,
+  animateSelectMenuClose,
+  animateSelectMenuOpen,
   animateStudioCoverSwap,
   animateSubpanelEnter,
   animateThemeCardPop,
@@ -51,7 +55,7 @@ import {
   ThemeManager,
 } from "/themes.js";
 
-const APP_VERSION_LABEL = "v1.1.0-beta.3";
+const APP_VERSION_LABEL = "v1.1.0-beta.4";
 const SESSION_STORAGE_KEY = "terminusm_playback_session";
 const MAX_CLIENT_SESSION_QUEUE = 50;
 const themeManager = new ThemeManager();
@@ -123,13 +127,14 @@ const state = {
   lastSavedVid: null,
   forceRefreshHome: false,
   drawerOpen: (() => {
+    if (window.innerWidth < 1080) return false;
     try {
       const saved = localStorage.getItem("terminusm_studio_panel_open");
       if (saved !== null) return saved === "true";
     } catch {
       // ignore storage errors
     }
-    return window.innerWidth >= 1240;
+    return true;
   })(),
   drawerTab: "now", // now | queue | lyrics
   stageOpen: false,
@@ -1770,7 +1775,7 @@ async function fetchStreamMeta(videoId) {
         const rateCell = document.getElementById("sound-rate-val");
         if (codecCell) codecCell.textContent = `${(meta.codec || "opus").toUpperCase()} / ${(meta.container || "webm").toUpperCase()}`;
         if (bitrateCell) bitrateCell.textContent = `${meta.bitrateKbps} kbps`;
-        if (rateCell) rateCell.textContent = `${(meta.sampleRate / 1000).toFixed(1)} kHz · ${meta.channels}ch`;
+        if (rateCell) rateCell.textContent = `${formatKhz(meta.sampleRate)} kHz · ${meta.channels}ch`;
       }
     }
   } catch {
@@ -2250,7 +2255,7 @@ function toggleDrawer(forceState = null, targetTab = null) {
   }
   state.drawerOpen = next;
   try {
-    if (window.innerWidth >= 1240) {
+    if (window.innerWidth >= 1080) {
       localStorage.setItem("terminusm_studio_panel_open", String(next));
     }
   } catch {
@@ -2563,16 +2568,21 @@ function formatPipelineLabel() {
   return dsp.workletReady ? "Protected" : "Browser Audio";
 }
 
+function formatKhz(hz) {
+  const v = Number(hz || 48000) / 1000;
+  return Number.isInteger(v) ? String(v) : v.toFixed(1).replace(/\.0$/, "");
+}
+
 function formatRateLabel(meta) {
   if (isNativeEngine()) {
-    const khz = ((dsp.nativeTelemetry.outputSampleRate || 48000) / 1000).toFixed(1);
+    const khz = formatKhz(dsp.nativeTelemetry.outputSampleRate || 48000);
     const bitStr = dsp.nativeTelemetry.outputIsFloat
       ? `${dsp.nativeTelemetry.outputBitDepth || 32}f`
       : `${dsp.nativeTelemetry.outputBitDepth || 24}-bit`;
     return `${khz} kHz · ${bitStr}`;
   }
-  const hwKhz = (dsp.getOutputSampleRate() / 1000).toFixed(1);
-  return meta ? `${(meta.sampleRate / 1000).toFixed(1)} kHz · ${meta.channels}ch` : `${hwKhz} kHz · 2ch`;
+  const hwKhz = formatKhz(dsp.getOutputSampleRate());
+  return meta ? `${formatKhz(meta.sampleRate)} kHz · ${meta.channels}ch` : `${hwKhz} kHz · 2ch`;
 }
 
 function updateSoundHeadroomCell() {
@@ -2884,12 +2894,15 @@ function updateAutoSoundSlots(profile) {
   }
   if (engSel && engSel.value !== dsp.config.engineMode) {
     engSel.value = dsp.config.engineMode;
+    syncEnhancedSelect(engSel);
   }
   if (modeSel && modeSel.value !== dsp.config.spatialMode) {
     modeSel.value = dsp.config.spatialMode;
+    syncEnhancedSelect(modeSel);
   }
   if (intensitySel) {
     intensitySel.disabled = !isAuto;
+    syncEnhancedSelect(intensitySel);
   }
   if (archEl) {
     archEl.textContent = !isAuto
@@ -2947,6 +2960,11 @@ function updateAutoSoundSlots(profile) {
   }
   if (pipeEl) {
     pipeEl.textContent = formatPipelineLabel();
+  }
+  const hwSumEl = document.getElementById("sound-hw-summary");
+  if (hwSumEl) {
+    const pv = Number.isFinite(dsp.config.preampDb) ? dsp.config.preampDb : 0.0;
+    hwSumEl.textContent = `${formatPipelineLabel()} · ${pv.toFixed(1)} dB`;
   }
   if (sigEl) {
     sigEl.innerHTML = renderAutoSigBarsHtml(profile?.signature || null);
@@ -3097,11 +3115,287 @@ function renderSettingsView({ isTabSwitch = false } = {}) {
   renderSoundView({ isTabSwitch });
 }
 
+let activeSelectMenu = null;
+const TM_CHEVRON_SVG = `<svg class="tm-select-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>`;
+const TM_CHECK_SVG = `<svg class="tm-select-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>`;
+
+function closeActiveSelectMenu(immediate = false) {
+  const cur = activeSelectMenu;
+  if (!cur) return;
+  activeSelectMenu = null;
+  cur.cleanup();
+  cur.trigger.setAttribute("aria-expanded", "false");
+  cur.trigger.classList.remove("is-open");
+  if (immediate) {
+    cur.chevron.style.transform = "";
+    cur.menu.remove();
+    document.querySelectorAll(".tm-select-menu").forEach((el) => el.remove());
+    return;
+  }
+  const menuRef = cur.menu;
+  animateSelectMenuClose(menuRef, cur.chevron, cur.flipUp, () => {
+    menuRef.remove();
+  });
+}
+
+function syncEnhancedSelect(selectEl) {
+  if (!selectEl) return;
+  const wrap = selectEl.closest(".tm-select");
+  if (!wrap) return;
+  const trigger = wrap.querySelector(".tm-select-trigger");
+  const valueEl = wrap.querySelector(".tm-select-value");
+  if (valueEl) {
+    const opt = selectEl.selectedOptions?.[0] || selectEl.options?.[selectEl.selectedIndex];
+    valueEl.textContent = opt ? opt.textContent : "";
+  }
+  if (trigger) {
+    trigger.disabled = Boolean(selectEl.disabled);
+    trigger.classList.toggle("is-disabled", Boolean(selectEl.disabled));
+  }
+}
+
+function openAnimatedSelect(selectEl, trigger, chevron, initialMove = 0) {
+  if (selectEl.disabled) return;
+  if (activeSelectMenu?.select === selectEl) {
+    closeActiveSelectMenu(false);
+    return;
+  }
+  closeActiveSelectMenu(true);
+
+  const options = Array.from(selectEl.options || []);
+  if (!options.length) return;
+
+  const menu = document.createElement("div");
+  menu.className = "tm-select-menu";
+  menu.setAttribute("role", "listbox");
+  const ariaLbl = selectEl.getAttribute("aria-label");
+  if (ariaLbl) menu.setAttribute("aria-label", ariaLbl);
+
+  const rect = trigger.getBoundingClientRect();
+  const estHeight = Math.min(296, options.length * 34 + 12);
+  const flipUp = rect.bottom + estHeight > window.innerHeight - 16 && rect.top > estHeight;
+  const menuWidth = Math.min(Math.max(rect.width, 168), window.innerWidth - 16);
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuWidth - 8));
+
+  menu.style.width = `${menuWidth}px`;
+  menu.style.left = `${left}px`;
+  if (flipUp) {
+    menu.style.bottom = `${Math.max(8, window.innerHeight - rect.top + 6)}px`;
+  } else {
+    menu.style.top = `${Math.max(8, rect.bottom + 6)}px`;
+  }
+
+  let focusedIdx = Math.max(0, selectEl.selectedIndex);
+  if (options[focusedIdx]?.disabled) {
+    focusedIdx = options.findIndex((o) => !o.disabled);
+    if (focusedIdx < 0) focusedIdx = 0;
+  }
+
+  const moveFocus = (delta) => {
+    let idx = focusedIdx;
+    for (let step = 0; step < options.length; step++) {
+      idx = (idx + delta + options.length) % options.length;
+      if (!options[idx].disabled) {
+        focusedIdx = idx;
+        updateFocused();
+        return;
+      }
+    }
+  };
+
+  const optionBtns = options.map((opt, idx) => {
+    const selected = opt.value === selectEl.value;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `tm-select-option${selected ? " is-selected" : ""}`;
+    btn.setAttribute("role", "option");
+    btn.setAttribute("aria-selected", selected ? "true" : "false");
+    btn.dataset.val = opt.value;
+    btn.disabled = Boolean(opt.disabled);
+    btn.innerHTML = `<span class="tm-select-option-label">${esc(opt.textContent)}</span>${selected ? TM_CHECK_SVG : ""}`;
+    btn.addEventListener("pointerenter", () => {
+      if (!btn.disabled) {
+        focusedIdx = idx;
+        updateFocused(false);
+      }
+    });
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      commitIndex(idx);
+    });
+    menu.appendChild(btn);
+    return btn;
+  });
+
+  const updateFocused = (scroll = true) => {
+    optionBtns.forEach((btn, idx) => {
+      btn.classList.toggle("is-focused", idx === focusedIdx);
+    });
+    if (scroll && optionBtns[focusedIdx]) {
+      optionBtns[focusedIdx].scrollIntoView({ block: "nearest" });
+    }
+  };
+
+  const commitIndex = (idx) => {
+    const opt = options[idx];
+    if (!opt || opt.disabled) return;
+    const changed = selectEl.value !== opt.value;
+    selectEl.value = opt.value;
+    syncEnhancedSelect(selectEl);
+    animateSelectConfirm(trigger);
+    closeActiveSelectMenu(false);
+    trigger.focus();
+    if (changed) {
+      selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  };
+
+  if (initialMove !== 0) moveFocus(initialMove);
+  updateFocused(false);
+
+  document.body.appendChild(menu);
+  trigger.setAttribute("aria-expanded", "true");
+  trigger.classList.add("is-open");
+
+  const onDocPointerDown = (e) => {
+    if (!menu.contains(e.target) && !trigger.contains(e.target)) {
+      closeActiveSelectMenu(false);
+    }
+  };
+  const onDocKeyDown = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeActiveSelectMenu(false);
+      trigger.focus();
+    } else if (e.key === "Tab") {
+      closeActiveSelectMenu(true);
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      e.stopPropagation();
+      moveFocus(1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      e.stopPropagation();
+      moveFocus(-1);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      e.stopPropagation();
+      const first = options.findIndex((o) => !o.disabled);
+      if (first >= 0) {
+        focusedIdx = first;
+        updateFocused();
+      }
+    } else if (e.key === "End") {
+      e.preventDefault();
+      e.stopPropagation();
+      for (let i = options.length - 1; i >= 0; i--) {
+        if (!options[i].disabled) {
+          focusedIdx = i;
+          updateFocused();
+          break;
+        }
+      }
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      e.stopPropagation();
+      commitIndex(focusedIdx);
+    }
+  };
+  const onWinResize = () => closeActiveSelectMenu(true);
+  const onDocScroll = (e) => {
+    if (!menu.contains(e.target)) {
+      closeActiveSelectMenu(true);
+    }
+  };
+
+  document.addEventListener("pointerdown", onDocPointerDown, true);
+  document.addEventListener("keydown", onDocKeyDown, true);
+  window.addEventListener("resize", onWinResize);
+  document.addEventListener("scroll", onDocScroll, true);
+
+  activeSelectMenu = {
+    select: selectEl,
+    trigger,
+    chevron,
+    menu,
+    flipUp,
+    cleanup: () => {
+      document.removeEventListener("pointerdown", onDocPointerDown, true);
+      document.removeEventListener("keydown", onDocKeyDown, true);
+      window.removeEventListener("resize", onWinResize);
+      document.removeEventListener("scroll", onDocScroll, true);
+    },
+  };
+
+  animateSelectMenuOpen(menu, chevron, flipUp);
+}
+
+function enhanceAnimatedSelects(root) {
+  if (!root) return;
+  root.querySelectorAll("select.settings-select, select.eq-select, select.format-select").forEach((selectEl) => {
+    if (selectEl.dataset.tmEnhanced === "1") {
+      syncEnhancedSelect(selectEl);
+      return;
+    }
+    selectEl.dataset.tmEnhanced = "1";
+
+    const wrap = document.createElement("div");
+    wrap.className = "tm-select";
+    if (selectEl.classList.contains("eq-select")) wrap.classList.add("tm-select--compact");
+    if (selectEl.classList.contains("format-select")) wrap.classList.add("tm-select--pill");
+    if (selectEl.closest(".sound-setting-controls")) wrap.classList.add("tm-select--row");
+
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.className = "tm-select-trigger";
+    trigger.setAttribute("role", "combobox");
+    trigger.setAttribute("aria-haspopup", "listbox");
+    trigger.setAttribute("aria-expanded", "false");
+    const ariaLbl = selectEl.getAttribute("aria-label");
+    if (ariaLbl) trigger.setAttribute("aria-label", ariaLbl);
+    trigger.innerHTML = `<span class="tm-select-value"></span>${TM_CHEVRON_SVG}`;
+    const chevron = trigger.querySelector(".tm-select-chevron");
+
+    selectEl.parentNode.insertBefore(wrap, selectEl);
+    wrap.appendChild(trigger);
+    wrap.appendChild(selectEl);
+
+    selectEl.classList.add("tm-select-native");
+    selectEl.setAttribute("tabindex", "-1");
+    selectEl.setAttribute("aria-hidden", "true");
+
+    syncEnhancedSelect(selectEl);
+
+    trigger.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openAnimatedSelect(selectEl, trigger, chevron, 0);
+    });
+    trigger.addEventListener("keydown", (e) => {
+      if (activeSelectMenu?.select === selectEl) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        openAnimatedSelect(selectEl, trigger, chevron, 1);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        openAnimatedSelect(selectEl, trigger, chevron, -1);
+      } else if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        openAnimatedSelect(selectEl, trigger, chevron, 0);
+      }
+    });
+    selectEl.addEventListener("change", () => syncEnhancedSelect(selectEl));
+  });
+}
+
 function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
+  closeActiveSelectMenu(true);
   const cfg = dsp.config;
   const meta = state.currentAudioMeta;
-  const codecStr = meta ? `${(meta.codec || "opus").toUpperCase()} / ${(meta.container || "webm").toUpperCase()}` : "Auto Best Opus";
-  const bitrateStr = meta ? `${meta.bitrateKbps} kbps` : "Adaptive Best";
+  const codecStr = meta ? `${(meta.codec || "opus").toUpperCase()} / ${(meta.container || "webm").toUpperCase()}` : "Auto Opus";
+  const bitrateStr = meta ? `${meta.bitrateKbps} kbps` : "Adaptive";
   const rateStr = formatRateLabel(meta);
   const sourceStr = formatPipelineLabel();
   const isAuto = cfg.spatialMode === "auto" && !cfg.bypassed;
@@ -3139,7 +3433,7 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
   const modeOpts = Object.values(SPATIAL_PRESETS)
     .map(
       (p) =>
-        `<option value="${p.id}" ${cfg.spatialMode === p.id ? "selected" : ""}>${esc(p.id === "auto" ? "Smart Studio (Auto) · Recommended" : p.name)}</option>`
+        `<option value="${p.id}" ${cfg.spatialMode === p.id ? "selected" : ""}>${esc(p.id === "auto" ? "Smart Studio (Auto)" : p.name)}</option>`
     )
     .join("");
 
@@ -3196,88 +3490,97 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
     <div class="settings-shell">
       ${renderSettingsShellHeader()}
       <div class="sound-studio">
-        <div class="theme-toolbar">
-          <div style="font-size:0.86rem;color:var(--ink-secondary)">Adaptive studio sound · Automatic volume balance · Anti-clipping protection</div>
-          <div class="theme-toolbar-actions">
-            <button type="button" class="dsp-bypass-btn ${cfg.bypassed ? "is-bypassed" : ""}" id="dsp-bypass-btn" aria-pressed="${cfg.bypassed ? "true" : "false"}">${cfg.bypassed ? "Original Audio" : "Sound Effects On"}</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="dsp-reset-btn">Reset Defaults</button>
-          </div>
-        </div>
-
         <section class="auto-studio-card" aria-label="Smart Studio Sound">
           <div class="auto-studio-top">
-            <div class="auto-studio-identity">
-              <div class="auto-badge-row">
-                <span class="auto-mode-pill ${isAuto || isRefStyle ? "is-active" : ""}" id="auto-mode-pill">${isRefStyle && !cfg.bypassed ? "REFERENCE" : isAuto ? "SMART AUTO" : "MANUAL"}</span>
-                <span class="auto-arch-badge" id="auto-arch-badge">${esc(archText)}</span>
-                <span class="auto-conf-badge ${confLocked ? "is-locked" : ""}" id="auto-conf-badge"${showConf ? "" : " hidden"}>${esc(confText)}</span>
-                <span class="auto-output-badge" id="auto-output-badge">${esc(resolveCurrentOutputLabel())}</span>
-                <span class="auto-path-badge ${pathBadge ? pathBadge.cls : ""}" id="auto-path-badge"${pathBadge ? ` title="${esc(pathBadge.title)}"` : " hidden"}>${pathBadge ? esc(pathBadge.text) : ""}</span>
-              </div>
-              <div class="auto-device-meta">
-                <span>Output device: <strong id="auto-device-name">${esc(dsp.detectedDevice?.deviceName || "Default Audio Output")}</strong></span>
-                <span>· Volume Match: <strong class="dsp-mono-val" id="auto-lufs-val">${esc(lufsText)}</strong></span>
-                <span id="auto-track-lufs-wrap"${measuredLbl ? "" : " hidden"}>· Track: <strong class="dsp-mono-val" id="auto-track-lufs-val">${esc(measuredLbl)}</strong></span>
-              </div>
+            <div class="auto-badge-row">
+              <span class="auto-mode-pill ${isAuto || isRefStyle ? "is-active" : ""}" id="auto-mode-pill">${isRefStyle && !cfg.bypassed ? "REFERENCE" : isAuto ? "SMART AUTO" : "MANUAL"}</span>
+              <span class="auto-arch-badge" id="auto-arch-badge">${esc(archText)}</span>
+              <span class="auto-conf-badge ${confLocked ? "is-locked" : ""}" id="auto-conf-badge"${showConf ? "" : " hidden"}>${esc(confText)}</span>
+              <span class="auto-output-badge" id="auto-output-badge">${esc(resolveCurrentOutputLabel())}</span>
+              <span class="auto-path-badge ${pathBadge ? pathBadge.cls : ""}" id="auto-path-badge"${pathBadge ? ` title="${esc(pathBadge.title)}"` : " hidden"}>${pathBadge ? esc(pathBadge.text) : ""}</span>
             </div>
+            <div class="auto-hero-actions">
+              <button type="button" class="dsp-bypass-btn ${cfg.bypassed ? "is-bypassed" : ""}" id="dsp-bypass-btn" aria-pressed="${cfg.bypassed ? "true" : "false"}">${cfg.bypassed ? "Original Audio" : "Sound Effects On"}</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="dsp-reset-btn">Reset</button>
+            </div>
+          </div>
+          <div class="auto-device-meta">
+            <span>Output: <strong id="auto-device-name">${esc(dsp.detectedDevice?.deviceName || "Default Audio Output")}</strong></span>
+            <span>· Volume Match: <strong class="dsp-mono-val" id="auto-lufs-val">${esc(lufsText)}</strong></span>
+            <span id="auto-track-lufs-wrap"${measuredLbl ? "" : " hidden"}>· Track: <strong class="dsp-mono-val" id="auto-track-lufs-val">${esc(measuredLbl)}</strong></span>
           </div>
 
           <div class="auto-select-grid">
             <label class="auto-select-field">
-              <span class="telemetry-label">Audio Engine</span>
-              <select class="settings-select" id="dsp-engine-select" aria-label="Audio Engine">${engineOpts}</select>
-            </label>
-            <label class="auto-select-field">
-              <span class="telemetry-label">DSP Philosophy</span>
-              <select class="settings-select" id="dsp-philosophy-select" aria-label="DSP Philosophy">${styleOpts}</select>
+              <span class="telemetry-label">Sound Style</span>
+              <select class="settings-select" id="dsp-philosophy-select" aria-label="Sound Style">${styleOpts}</select>
             </label>
             <label class="auto-select-field">
               <span class="telemetry-label">Sound Mode</span>
               <select class="settings-select" id="dsp-mode-select" aria-label="Sound Mode">${modeOpts}</select>
             </label>
             <label class="auto-select-field">
-              <span class="telemetry-label">Effect Strength</span>
-              <select class="settings-select" id="dsp-intensity-select" aria-label="Effect Strength" ${isAuto ? "" : "disabled"}>${intensityOpts}</select>
-            </label>
-            <label class="auto-select-field">
-              <span class="telemetry-label">Listening Device</span>
-              <select class="settings-select" id="dsp-output-select" aria-label="Listening Device">${outputOpts}</select>
+              <span class="telemetry-label">Personal Taste</span>
+              <select class="settings-select" id="dsp-taste-select" aria-label="Personal Taste Curve">${tasteOpts}</select>
             </label>
           </div>
 
-          <div class="auto-sig-grid" id="auto-sig-grid">
-            ${renderAutoSigBarsHtml(autoP?.signature || null)}
+          <div class="auto-live-signal" aria-label="Live signal and audio diagnostics">
+            <div class="auto-sig-grid" id="auto-sig-grid">
+              ${renderAutoSigBarsHtml(autoP?.signature || null)}
+            </div>
+            <div class="sound-diag-notes">
+              <p class="sound-helper-note" id="auto-notes-line" style="margin:0">${esc(
+                autoP?.notes?.length
+                  ? autoP.notes.join(" · ")
+                  : isAuto
+                    ? "Play any track for continuous spectral, stage, and hardware adaptation."
+                    : "Switch back to Smart Studio (Auto) for automatic per-track tuning."
+              )}</p>
+              <span class="dsp-mono-val sound-diag-dyneq" id="dsp-dyneq-readout">${esc(formatDynEqReadout())}</span>
+            </div>
+            <div class="signal-telemetry-bar" aria-label="Live audio telemetry">
+              <div class="signal-telemetry-cell">
+                <div class="signal-telemetry-label">Stream Codec</div>
+                <div class="signal-telemetry-val" id="sound-codec-val">${esc(codecStr)}</div>
+              </div>
+              <div class="signal-telemetry-cell">
+                <div class="signal-telemetry-label">Bitrate</div>
+                <div class="signal-telemetry-val" id="sound-bitrate-val">${esc(bitrateStr)}</div>
+              </div>
+              <div class="signal-telemetry-cell">
+                <div class="signal-telemetry-label">Sample Rate</div>
+                <div class="signal-telemetry-val" id="sound-rate-val">${esc(rateStr)}</div>
+              </div>
+              <div class="signal-telemetry-cell">
+                <div class="signal-telemetry-label">Audio Path</div>
+                <div class="signal-telemetry-val" id="sound-pipeline-val">${esc(sourceStr)}</div>
+              </div>
+              <div class="signal-telemetry-cell">
+                <div class="signal-telemetry-label">Safety Margin</div>
+                <div class="signal-telemetry-val" id="sound-auto-headroom-val">${esc(formatAutoHeadroomLabel())}</div>
+              </div>
+            </div>
           </div>
 
-          <p class="sound-helper-note" id="auto-notes-line" style="margin:0">${esc(
-            autoP?.notes?.length
-              ? autoP.notes.join(" · ")
-              : isAuto
-                ? "Play any track for continuous spectral, stage, and hardware adaptation."
-                : "Switch back to Smart Studio (Auto) for automatic per-track tuning."
-          )}</p>
+          <div class="auto-hero-foot">
+            <span class="auto-hero-taste-summary" id="dsp-taste-summary">${esc(formatTasteSummary(cfg.taste))}</span>
+            <button type="button" class="btn btn-primary btn-sm" id="dsp-ear-calibrate-btn">Calibrate to My Ears (30s)</button>
+          </div>
         </section>
 
-        <section class="sound-card" aria-label="Built-in Studio Systems">
-          <div class="sound-card-head">
-            <h2 class="sound-card-title" style="margin:0">Built-in Studio Systems</h2>
-            <span class="version-pill" style="font-size:0.68rem">IN-APP · NO ADMIN</span>
-          </div>
-          <div class="studio-systems-list">
-            <div class="studio-system-row">
-              <div class="studio-system-head">
-                <div class="studio-system-icon" aria-hidden="true">${ICONS.sparkles}</div>
-                <div class="studio-system-meta">
-                  <div class="studio-system-title">Audio enhancements</div>
-                  <div class="studio-system-desc">Psychoacoustic virtual bass &amp; 3-band mastering Dynamic EQ — lifts ordinary speakers and earbuds cleanly.</div>
-                </div>
-                <div class="studio-system-controls">
-                  <select class="settings-select" id="dsp-enhancement-select" aria-label="Audio Enhancements">${enhOpts}</select>
-                </div>
+        <section class="sound-card sound-list-card" aria-label="Listening and Spatial">
+          <h2 class="sound-card-title">Listening &amp; Spatial</h2>
+          <div class="sound-setting-list">
+            <div class="sound-setting-row">
+              <div class="sound-setting-icon" aria-hidden="true">${ICONS.sparkles}</div>
+              <div class="sound-setting-meta">
+                <div class="sound-setting-title">Audio Enhancements</div>
+                <div class="sound-setting-desc">Virtual bass &amp; 3-band Dynamic EQ for speakers and earbuds.</div>
               </div>
-              <div class="studio-system-slider-row">
-                <span class="dsp-mono-val studio-system-readout" id="dsp-dyneq-readout">${esc(formatDynEqReadout())}</span>
-                <label class="studio-system-strength">
+              <div class="sound-setting-controls">
+                <select class="settings-select" id="dsp-enhancement-select" aria-label="Audio Enhancements">${enhOpts}</select>
+                <label class="sound-setting-inline-slider">
                   <span>Strength</span>
                   <input type="range" class="dsp-range" id="dsp-enhancement-strength" min="0" max="1" step="0.01" value="${cfg.enhancementStrength ?? 0.65}" ${(cfg.enhancementMode || "auto") === "off" ? "disabled" : ""} aria-label="Audio Enhancement Strength" />
                   <span class="dsp-mono-val" id="dsp-enhancement-strength-val">${enhStrengthPct}%</span>
@@ -3285,157 +3588,128 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
               </div>
             </div>
 
-            <div class="studio-system-row">
-              <div class="studio-system-head">
-                <div class="studio-system-icon" aria-hidden="true">${ICONS.spatial}</div>
-                <div class="studio-system-meta">
-                  <div class="studio-system-title">Spatial sound <span class="studio-spatial-pill ${spatialAct !== "off" ? "is-active" : ""}" id="dsp-spatial-active-badge">${esc(formatSpatialActiveLabel())}</span></div>
-                  <div class="studio-system-desc">Built-in 3D HRTF binaural virtualization for headphones, with automatic speaker-safe stage protection.</div>
-                </div>
-                <div class="studio-system-controls">
-                  <select class="settings-select" id="dsp-spatial-engine-select" aria-label="Spatial Sound">${spatialEngOpts}</select>
-                </div>
+            <div class="sound-setting-row">
+              <div class="sound-setting-icon" aria-hidden="true">${ICONS.spatial}</div>
+              <div class="sound-setting-meta">
+                <div class="sound-setting-title">Spatial Sound <span class="studio-spatial-pill ${spatialAct !== "off" ? "is-active" : ""}" id="dsp-spatial-active-badge">${esc(formatSpatialActiveLabel())}</span></div>
+                <div class="sound-setting-desc">3D HRTF for headphones with automatic speaker-safe protection.</div>
               </div>
-              <div class="studio-system-slider-row">
-                <span class="studio-system-hint">No Microsoft Store license or Windows APO driver required.</span>
-                <label class="studio-system-strength">
+              <div class="sound-setting-controls">
+                <select class="settings-select" id="dsp-spatial-engine-select" aria-label="Spatial Sound">${spatialEngOpts}</select>
+                <label class="sound-setting-inline-slider">
                   <span>Depth</span>
                   <input type="range" class="dsp-range" id="dsp-spatial-depth" min="0" max="1" step="0.01" value="${cfg.spatialDepth ?? 0.6}" ${(cfg.spatialEngine || "auto") === "off" ? "disabled" : ""} aria-label="Spatial Sound Depth" />
                   <span class="dsp-mono-val" id="dsp-spatial-depth-val">${spatialDepthPct}%</span>
                 </label>
               </div>
             </div>
-          </div>
-        </section>
 
-        <section class="sound-card" aria-label="Personal Sound Profile and Headphone AutoEQ">
-          <div class="sound-card-head">
-            <h2 class="sound-card-title" style="margin:0">Personal Sound Profile &amp; AutoEQ</h2>
-            <span class="version-pill" id="dsp-taste-badge" style="font-size:0.68rem">${esc(String(cfg.taste?.preset || "harman").toUpperCase())} · 100% LOCAL</span>
-          </div>
-          <div class="studio-systems-list">
-            <div class="studio-system-row">
-              <div class="studio-system-head">
-                <div class="studio-system-icon" aria-hidden="true">${ICONS.sliders}</div>
-                <div class="studio-system-meta">
-                  <div class="studio-system-title">Personal taste curve</div>
-                  <div class="studio-system-desc" id="dsp-taste-summary">${esc(formatTasteSummary(cfg.taste))}</div>
-                </div>
-                <div class="studio-system-controls">
-                  <select class="settings-select" id="dsp-taste-select" aria-label="Personal Taste Curve">${tasteOpts}</select>
-                </div>
+            <div class="sound-setting-row">
+              <div class="sound-setting-icon" aria-hidden="true">${ICONS.sliders}</div>
+              <div class="sound-setting-meta">
+                <div class="sound-setting-title">Headphone AutoEQ ${hasAutoEq ? `<span class="studio-spatial-pill ${cfg.autoeqEnabled ? "is-active" : ""}">${esc(cfg.autoeqName || "AutoEQ")} · ${cfg.autoeqBands.length} bands</span>` : ""}</div>
+                <div class="sound-setting-desc">${hasAutoEq ? `Preamp ${Number(cfg.autoeqPreampDb || 0).toFixed(1)} dB · ${cfg.autoeqBands.length} peaking filters loaded locally.` : `Import a free Parametric EQ <code>.txt</code> profile from <strong>autoeq.app</strong>.`}</div>
               </div>
-              <div class="studio-system-slider-row">
-                <span class="studio-system-hint">Tunes every Auto character around your ears instead of forcing one target curve.</span>
-                <button type="button" class="btn btn-primary btn-sm" id="dsp-ear-calibrate-btn">Calibrate to My Ears (30s)</button>
-              </div>
-            </div>
-
-            <div class="studio-system-row">
-              <div class="studio-system-head">
-                <div class="studio-system-icon" aria-hidden="true">${ICONS.spatial}</div>
-                <div class="studio-system-meta">
-                  <div class="studio-system-title">Headphone AutoEQ ${hasAutoEq ? `<span class="studio-spatial-pill ${cfg.autoeqEnabled ? "is-active" : ""}">${esc(cfg.autoeqName || "AutoEQ")} · ${cfg.autoeqBands.length} bands</span>` : ""}</div>
-                  <div class="studio-system-desc">Import a free Parametric EQ <code>.txt</code> profile from <strong>autoeq.app</strong> for your exact headphone or IEM model.</div>
-                </div>
-                <div class="studio-system-controls autoeq-file-row">
-                  <input type="file" id="dsp-autoeq-file" accept=".txt,text/plain" hidden />
-                  <button type="button" class="btn btn-secondary btn-sm" id="dsp-autoeq-import-btn">Import AutoEQ .txt</button>
-                  ${hasAutoEq ? `<button type="button" class="btn btn-ghost btn-sm" id="dsp-autoeq-clear-btn">Remove</button>` : ""}
-                </div>
-              </div>
-              ${hasAutoEq ? `
-                <div class="studio-system-slider-row">
-                  <span class="dsp-mono-val studio-system-readout">Preamp ${Number(cfg.autoeqPreampDb || 0).toFixed(1)} dB · ${cfg.autoeqBands.length} peaking filters active inside Rust DSP</span>
-                  <label class="switch-row" style="gap:8px;padding:0;border:0;background:transparent">
-                    <span style="font-size:0.78rem">Enable AutoEQ</span>
+              <div class="sound-setting-controls sound-setting-actions">
+                <input type="file" id="dsp-autoeq-file" accept=".txt,text/plain" hidden />
+                <button type="button" class="btn btn-secondary btn-sm" id="dsp-autoeq-import-btn">Import AutoEQ .txt</button>
+                ${hasAutoEq ? `<button type="button" class="btn btn-ghost btn-sm" id="dsp-autoeq-clear-btn">Remove</button>` : ""}
+                ${hasAutoEq ? `
+                  <label class="sound-inline-toggle">
+                    <span>Active</span>
                     <input type="checkbox" id="dsp-autoeq-toggle" ${cfg.autoeqEnabled ? "checked" : ""} />
-                  </label>
-                </div>` : ""}
-            </div>
-          </div>
-        </section>
-
-        <section class="telemetry-strip" aria-label="Live audio telemetry">
-          <div class="telemetry-cell">
-            <div class="telemetry-label">Stream Codec</div>
-            <div class="telemetry-val" id="sound-codec-val">${esc(codecStr)}</div>
-          </div>
-          <div class="telemetry-cell">
-            <div class="telemetry-label">Bitrate</div>
-            <div class="telemetry-val" id="sound-bitrate-val">${esc(bitrateStr)}</div>
-          </div>
-          <div class="telemetry-cell">
-            <div class="telemetry-label">Sample Rate</div>
-            <div class="telemetry-val" id="sound-rate-val">${esc(rateStr)}</div>
-          </div>
-          <div class="telemetry-cell">
-            <div class="telemetry-label">Audio Path</div>
-            <div class="telemetry-val" id="sound-pipeline-val">${esc(sourceStr)}</div>
-          </div>
-          <div class="telemetry-cell">
-            <div class="telemetry-label">Safety Margin</div>
-            <div class="telemetry-val" id="sound-auto-headroom-val">${esc(formatAutoHeadroomLabel())}</div>
-          </div>
-        </section>
-
-        <section class="sound-card">
-          <h2 class="sound-card-title">Volume &amp; Clarity Protection</h2>
-          <div class="sound-protection-grid">
-            <div class="dsp-slider-group">
-              <div class="dsp-slider-row">
-                <div class="dsp-slider-head">
-                  <span>Output Level Limit</span>
-                  <span class="dsp-mono-val" id="dsp-preamp-val">${preampVal.toFixed(1)} dB</span>
-                </div>
-                <input type="range" class="dsp-range" id="dsp-preamp-slider" min="-12" max="0" step="0.5" value="${preampVal}" aria-label="Output Level Limit" />
-                <p class="sound-helper-note">Built-in limiter prevents harsh clipping and speaker distortion even at 100% volume.</p>
-              </div>
-
-              <div class="headroom-meter" aria-label="Live output peak and limiter meter">
-                <div class="headroom-meter-track">
-                  <div class="headroom-meter-fill" id="sound-meter-fill"></div>
-                  <span class="headroom-meter-mark" aria-hidden="true"></span>
-                </div>
-                <div class="headroom-meter-foot">
-                  <span class="dsp-mono-val" id="sound-meter-peak">−∞ dBTP</span>
-                  <span class="meter-status-pill" id="sound-meter-status">${dsp.workletReady ? "TRUE-PEAK SAFE" : "SAFE"}</span>
-                </div>
+                  </label>` : ""}
               </div>
             </div>
 
-            <div class="dsp-slider-group">
-              <label class="switch-row">
-                <span>Low-Volume Clarity Boost</span>
-                <input type="checkbox" id="dsp-iso-toggle" ${cfg.dynamicLoudness ? "checked" : ""} />
-              </label>
-              <label class="switch-row">
-                <span>Auto Volume Leveling</span>
-                <input type="checkbox" id="dsp-norm-toggle" ${cfg.normalizeLoudness ? "checked" : ""} />
-              </label>
-              <label class="switch-row" title="Requests WASAPI RAW stream to bypass Realtek/Nahimic/Windows enhancements and prevent double-processing.">
-                <span>Bypass Windows Audio Effects (Clean Path)</span>
-                <input type="checkbox" id="dsp-raw-stream-toggle" ${cfg.rawStream !== false ? "checked" : ""} />
-              </label>
-              <label class="switch-row">
-                <span>Sync plays to YouTube Music</span>
-                <input type="checkbox" id="yt-scrobble-toggle" ${state.library.scrobbleEnabled ? "checked" : ""} />
-              </label>
-              <label class="auto-select-field" style="margin-top:4px">
-                <span class="telemetry-label">Track Transitions</span>
+            <div class="sound-setting-row">
+              <div class="sound-setting-icon" aria-hidden="true">${ICONS.refresh}</div>
+              <div class="sound-setting-meta">
+                <div class="sound-setting-title">Track Transitions</div>
+                <div class="sound-setting-desc">Gapless playback or smooth equal-power crossfade between tracks.</div>
+              </div>
+              <div class="sound-setting-controls">
                 <select class="settings-select" id="dsp-crossfade-select" aria-label="Track Transitions">
                   ${CROSSFADE_OPTIONS.map(
                     (opt) =>
                       `<option value="${opt.value}" ${Number(cfg.crossfadeSec) === opt.value ? "selected" : ""}>${esc(opt.label)}</option>`
                   ).join("")}
                 </select>
-              </label>
+              </div>
             </div>
           </div>
         </section>
 
+        <details class="advanced-dsp-box" id="hardware-dsp-box">
+          <summary class="advanced-dsp-summary">
+            <span>Hardware, Volume &amp; Protection</span>
+            <span class="advanced-dsp-meta" id="sound-hw-summary">${esc(sourceStr)} · ${preampVal.toFixed(1)} dB</span>
+          </summary>
+          <div class="advanced-dsp-body">
+            <div class="auto-select-grid">
+              <label class="auto-select-field">
+                <span class="telemetry-label">Audio Engine</span>
+                <select class="settings-select" id="dsp-engine-select" aria-label="Audio Engine">${engineOpts}</select>
+              </label>
+              <label class="auto-select-field">
+                <span class="telemetry-label">Listening Device</span>
+                <select class="settings-select" id="dsp-output-select" aria-label="Listening Device">${outputOpts}</select>
+              </label>
+              <label class="auto-select-field">
+                <span class="telemetry-label">Effect Strength</span>
+                <select class="settings-select" id="dsp-intensity-select" aria-label="Effect Strength" ${isAuto ? "" : "disabled"}>${intensityOpts}</select>
+              </label>
+            </div>
+
+            <div class="sound-protection-grid" style="margin-top:18px">
+              <div class="dsp-slider-group">
+                <div class="dsp-slider-row">
+                  <div class="dsp-slider-head">
+                    <span>Output Level Limit</span>
+                    <span class="dsp-mono-val" id="dsp-preamp-val">${preampVal.toFixed(1)} dB</span>
+                  </div>
+                  <input type="range" class="dsp-range" id="dsp-preamp-slider" min="-12" max="0" step="0.5" value="${preampVal}" aria-label="Output Level Limit" />
+                  <p class="sound-helper-note">Built-in limiter prevents harsh clipping and speaker distortion even at 100% volume.</p>
+                </div>
+
+                <div class="headroom-meter" aria-label="Live output peak and limiter meter">
+                  <div class="headroom-meter-track">
+                    <div class="headroom-meter-fill" id="sound-meter-fill"></div>
+                    <span class="headroom-meter-mark" aria-hidden="true"></span>
+                  </div>
+                  <div class="headroom-meter-foot">
+                    <span class="dsp-mono-val" id="sound-meter-peak">−∞ dBTP</span>
+                    <span class="meter-status-pill" id="sound-meter-status">${dsp.workletReady ? "TRUE-PEAK SAFE" : "SAFE"}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="dsp-slider-group">
+                <label class="switch-row">
+                  <span>Low-Volume Clarity Boost</span>
+                  <input type="checkbox" id="dsp-iso-toggle" ${cfg.dynamicLoudness ? "checked" : ""} />
+                </label>
+                <label class="switch-row">
+                  <span>Auto Volume Leveling</span>
+                  <input type="checkbox" id="dsp-norm-toggle" ${cfg.normalizeLoudness ? "checked" : ""} />
+                </label>
+                <label class="switch-row" title="Requests WASAPI RAW stream to bypass Realtek/Nahimic/Windows enhancements and prevent double-processing.">
+                  <span>Bypass Windows Audio Effects (Clean Path)</span>
+                  <input type="checkbox" id="dsp-raw-stream-toggle" ${cfg.rawStream !== false ? "checked" : ""} />
+                </label>
+                <label class="switch-row">
+                  <span>Sync plays to YouTube Music</span>
+                  <input type="checkbox" id="yt-scrobble-toggle" ${state.library.scrobbleEnabled ? "checked" : ""} />
+                </label>
+              </div>
+            </div>
+          </div>
+        </details>
+
         <details class="advanced-dsp-box" id="advanced-dsp-box" ${isAuto ? "" : "open"}>
-          <summary class="advanced-dsp-summary">Custom Equalizer &amp; Soundstage</summary>
+          <summary class="advanced-dsp-summary">
+            <span>Custom Equalizer &amp; Soundstage</span>
+          </summary>
           <div class="sound-studio-grid advanced-dsp-grid">
             <section class="sound-card">
               <h2 class="sound-card-title">Soundstage &amp; Tone</h2>
@@ -3566,8 +3840,6 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
     dsp.setTastePreset(e.target.value);
     const sumEl = document.getElementById("dsp-taste-summary");
     if (sumEl) sumEl.textContent = formatTasteSummary(dsp.config.taste);
-    const badgeEl = document.getElementById("dsp-taste-badge");
-    if (badgeEl) badgeEl.textContent = `${String(dsp.config.taste?.preset || "harman").toUpperCase()} · 100% LOCAL`;
     toast(`Taste curve: ${e.target.selectedOptions?.[0]?.textContent || e.target.value}`);
   });
 
@@ -3654,6 +3926,8 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
     dsp.setPreampDb(val);
     const lbl = document.getElementById("dsp-preamp-val");
     if (lbl) lbl.textContent = `${val.toFixed(1)} dB`;
+    const hwSum = document.getElementById("sound-hw-summary");
+    if (hwSum) hwSum.textContent = `${formatPipelineLabel()} · ${val.toFixed(1)} dB`;
   });
 
   document.getElementById("dsp-width-slider")?.addEventListener("input", (e) => {
@@ -3727,7 +4001,10 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
       const ro = els.viewRoot.querySelector(`[data-eq-readout="${idx}"]`);
       if (ro) ro.textContent = `${val > 0 ? "+" : ""}${val.toFixed(1)}`;
       const sel = document.getElementById("dsp-eq-preset");
-      if (sel) sel.value = "custom";
+      if (sel) {
+        sel.value = "custom";
+        syncEnhancedSelect(sel);
+      }
       updateSoundHeadroomCell();
     });
   });
@@ -3737,6 +4014,18 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
     refreshDspPill();
     renderSoundView({ animate: false });
   });
+
+  els.viewRoot.querySelectorAll(".advanced-dsp-box").forEach((box) => {
+    box.addEventListener("toggle", () => {
+      if (box.open) {
+        animateDetailsReveal(box.querySelector(".advanced-dsp-body, .advanced-dsp-grid"));
+      } else {
+        closeActiveSelectMenu(true);
+      }
+    });
+  });
+
+  enhanceAnimatedSelects(els.viewRoot);
 
   if (animate) animateSettingsEnter(isTabSwitch);
   startSoundMeterLoop();
@@ -3906,6 +4195,7 @@ function renderThemeEditorHtml(draft) {
 }
 
 function renderThemesTab({ isTabSwitch = false, animate = true } = {}) {
+  closeActiveSelectMenu(true);
   const all = themeManager.getAllThemes();
   const activeId = themeManager.activeThemeId;
   const warningsHtml = themeManager.warnings.length
@@ -4127,6 +4417,8 @@ function renderThemesTab({ isTabSwitch = false, animate = true } = {}) {
     });
   }
 
+  enhanceAnimatedSelects(els.viewRoot);
+
   if (animate) animateSettingsEnter(isTabSwitch);
 }
 
@@ -4275,6 +4567,7 @@ async function maybeAutoCheckUpdatesOnStartup() {
 }
 
 async function renderUpdatesTab({ isTabSwitch = false, animate = true } = {}) {
+  closeActiveSelectMenu(true);
   if (!state.appInfo) {
     els.viewRoot.innerHTML = `
       <div class="settings-shell">
@@ -4714,6 +5007,8 @@ async function renderUpdatesTab({ isTabSwitch = false, animate = true } = {}) {
     });
   }
 
+  enhanceAnimatedSelects(els.viewRoot);
+
   if (animate) animateSettingsEnter(isTabSwitch);
 }
 
@@ -4879,6 +5174,7 @@ function updateHistoryButtons() {
 }
 
 function navigate(view, arg = null, { recordHistory = true } = {}) {
+  closeActiveSelectMenu(true);
   if (view === "sound") {
     view = "settings";
     arg = "audio";
@@ -6079,6 +6375,7 @@ function renderOfflineView() {
   });
 
   bindDynamicLinks(els.viewRoot, tracks);
+  enhanceAnimatedSelects(els.viewRoot);
   animateViewEnter(els.viewRoot);
   animateListRows(els.viewRoot.querySelectorAll(".track-row:not(.track-row-head)"));
 }
@@ -6992,12 +7289,21 @@ setInterval(() => maybeAutoSync(240_000), 300_000);
 
 let marqueeResizeTimer = null;
 window.addEventListener("resize", () => {
+  if (window.innerWidth < 1080 && state.drawerOpen) {
+    toggleDrawer(false);
+  }
   clearTimeout(marqueeResizeTimer);
   marqueeResizeTimer = setTimeout(() => {
     syncMarqueeText(els.npTitleWrap);
     syncMarqueeText(document.getElementById("studio-title-wrap"));
     if (state.drawerOpen) railSpectrum.resize();
   }, 150);
+});
+
+els.workspace?.addEventListener("click", () => {
+  if (window.innerWidth < 1080 && state.drawerOpen) {
+    toggleDrawer(false);
+  }
 });
 
 (async function boot() {

@@ -1341,3 +1341,97 @@ export class AcousticSpectrum {
     ctx.stroke();
   }
 }
+
+export function animateSelectMenuOpen(menuEl, chevronEl, flipUp = false) {
+  if (!menuEl) return;
+  menuEl.style.transformOrigin = flipUp ? "bottom center" : "top center";
+  if (prefersReducedMotion()) {
+    if (chevronEl) chevronEl.style.transform = "rotate(180deg)";
+    animate(menuEl, { opacity: [0, 1], duration: 100, ease: "outQuad" });
+    return;
+  }
+  animate(menuEl, {
+    opacity: [0, 1],
+    translateY: [flipUp ? 6 : -6, 0],
+    scaleY: [0.94, 1],
+    duration: 180,
+    ease: "outExpo",
+  });
+  if (chevronEl) {
+    animate(chevronEl, {
+      rotate: 180,
+      duration: 180,
+      ease: "outExpo",
+    });
+  }
+  const items = Array.from(menuEl.querySelectorAll(".tm-select-option")).slice(0, 8);
+  if (items.length) {
+    animate(items, {
+      opacity: [0, 1],
+      translateY: [flipUp ? 4 : -4, 0],
+      delay: stagger(14),
+      duration: 150,
+      ease: "outCubic",
+    });
+  }
+}
+
+export function animateSelectMenuClose(menuEl, chevronEl, flipUp = false, onDone) {
+  if (!menuEl) {
+    if (chevronEl) chevronEl.style.transform = "";
+    if (onDone) onDone();
+    return;
+  }
+  if (prefersReducedMotion()) {
+    if (chevronEl) chevronEl.style.transform = "";
+    animate(menuEl, {
+      opacity: [1, 0],
+      duration: 80,
+      ease: "outQuad",
+      onComplete: () => {
+        if (onDone) onDone();
+      },
+    });
+    return;
+  }
+  if (chevronEl) {
+    animate(chevronEl, {
+      rotate: 0,
+      duration: 140,
+      ease: "outQuad",
+    });
+  }
+  animate(menuEl, {
+    opacity: [1, 0],
+    translateY: [0, flipUp ? 4 : -4],
+    scaleY: [1, 0.96],
+    duration: 115,
+    ease: "inQuad",
+    onComplete: () => {
+      if (onDone) onDone();
+    },
+  });
+}
+
+export function animateSelectConfirm(triggerEl) {
+  if (!triggerEl || prefersReducedMotion()) return;
+  animate(triggerEl, {
+    scale: [0.985, 1],
+    duration: 120,
+    ease: "outCubic",
+  });
+}
+
+export function animateDetailsReveal(bodyEl) {
+  if (!bodyEl) return;
+  if (prefersReducedMotion()) {
+    animate(bodyEl, { opacity: [0, 1], duration: 90, ease: "outQuad" });
+    return;
+  }
+  animate(bodyEl, {
+    opacity: [0, 1],
+    translateY: [-6, 0],
+    duration: 175,
+    ease: "outExpo",
+  });
+}
