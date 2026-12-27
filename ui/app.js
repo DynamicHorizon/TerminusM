@@ -4,8 +4,10 @@ import {
   animateHeadingReveal,
   animateListRows,
   animateNowPlayingSwap,
+  animatePopoverIn,
   animateSectionHeaders,
   animateStudioCoverSwap,
+  animateSubpanelEnter,
   animateThemeCardPop,
   animateToastIn,
   animateToastOut,
@@ -13,8 +15,10 @@ import {
   animateTransportPulse,
   animateViewEnter,
   bindImageReveal,
+  closeDialogAnimated,
   closeDrawerAnimated,
   closeStageAnimated,
+  openDialogAnimated,
   openDrawerAnimated,
   openStageAnimated,
   playLaunchIntro,
@@ -2778,24 +2782,34 @@ function bindSettingsTabButtons() {
       state.settingsTab = nextTab;
       state.viewArg = nextTab;
       els.audioDspPill?.classList.toggle("is-active", state.view === "settings" && nextTab === "audio");
-      renderSettingsView();
+      renderSettingsView({ isTabSwitch: true });
     });
   });
 }
 
-function renderSettingsView() {
+function animateSettingsEnter(isTabSwitch) {
+  if (isTabSwitch) {
+    animateSubpanelEnter(
+      els.viewRoot.querySelector(".sound-studio, .theme-studio, .update-panel")
+    );
+  } else {
+    animateViewEnter(els.viewRoot);
+  }
+}
+
+function renderSettingsView({ isTabSwitch = false } = {}) {
   if (state.settingsTab === "themes") {
-    renderThemesTab();
+    renderThemesTab({ isTabSwitch });
     return;
   }
   if (state.settingsTab === "updates") {
-    renderUpdatesTab();
+    renderUpdatesTab({ isTabSwitch });
     return;
   }
-  renderSoundView();
+  renderSoundView({ isTabSwitch });
 }
 
-function renderSoundView() {
+function renderSoundView({ isTabSwitch = false } = {}) {
   const cfg = dsp.config;
   const meta = state.currentAudioMeta;
   const codecStr = meta ? `${(meta.codec || "opus").toUpperCase()} / ${(meta.container || "webm").toUpperCase()}` : "Auto Best Opus";
@@ -3206,7 +3220,7 @@ function renderSoundView() {
     renderSoundView();
   });
 
-  animateViewEnter(els.viewRoot);
+  animateSettingsEnter(isTabSwitch);
   startSoundMeterLoop();
 }
 
@@ -3373,7 +3387,7 @@ function renderThemeEditorHtml(draft) {
     </section>`;
 }
 
-function renderThemesTab() {
+function renderThemesTab({ isTabSwitch = false } = {}) {
   const all = themeManager.getAllThemes();
   const activeId = themeManager.activeThemeId;
   const warningsHtml = themeManager.warnings.length
@@ -3595,7 +3609,7 @@ function renderThemesTab() {
     });
   }
 
-  animateViewEnter(els.viewRoot);
+  animateSettingsEnter(isTabSwitch);
 }
 
 function formatBytesMb(bytes) {
@@ -3698,7 +3712,7 @@ async function maybeAutoCheckUpdatesOnStartup() {
   }
 }
 
-async function renderUpdatesTab() {
+async function renderUpdatesTab({ isTabSwitch = false } = {}) {
   if (!state.appInfo) {
     els.viewRoot.innerHTML = `
       <div class="settings-shell">
@@ -4086,7 +4100,7 @@ async function renderUpdatesTab() {
     });
   }
 
-  animateViewEnter(els.viewRoot);
+  animateSettingsEnter(isTabSwitch);
 }
 
 // ---------- Immersive Now Playing Stage ----------
@@ -5234,6 +5248,7 @@ function renderLikedSongs() {
 
   bindDynamicLinks(els.viewRoot, filtered);
   animateViewEnter(els.viewRoot);
+  animateListRows(els.viewRoot.querySelectorAll(".track-row:not(.track-row-head)"));
 }
 
 function renderSavedAlbums() {
@@ -5346,6 +5361,7 @@ function renderHistory() {
   document.getElementById("hist-play-btn")?.addEventListener("click", () => playTrackList(hist, 0));
   bindDynamicLinks(els.viewRoot, hist);
   animateViewEnter(els.viewRoot);
+  animateListRows(els.viewRoot.querySelectorAll(".track-row:not(.track-row-head)"));
 }
 
 function renderOfflineView() {
@@ -5450,6 +5466,7 @@ function renderOfflineView() {
 
   bindDynamicLinks(els.viewRoot, tracks);
   animateViewEnter(els.viewRoot);
+  animateListRows(els.viewRoot.querySelectorAll(".track-row:not(.track-row-head)"));
 }
 
 async function renderAlbumDetail(browseId) {
@@ -5628,7 +5645,9 @@ els.searchInput.addEventListener("input", () => {
         </button>`
         )
         .join("");
+      const wasHidden = els.suggestionsBox.hidden;
       els.suggestionsBox.hidden = false;
+      if (wasHidden) animatePopoverIn(els.suggestionsBox);
       els.suggestionsBox.querySelectorAll("[data-suggest-idx]").forEach((btn) => {
         btn.addEventListener("mousedown", (e) => {
           e.preventDefault();
@@ -5742,7 +5761,7 @@ function openAuthDialog() {
   } else if (!state.browserOauthBusy) {
     setGoogleAuthUiState(false, "");
   }
-  els.authDialog.showModal();
+  openDialogAnimated(els.authDialog);
 }
 
 els.saveOauthConfigBtn?.addEventListener("click", async () => {
@@ -5812,7 +5831,7 @@ els.browserOauthBtn?.addEventListener("click", async () => {
           setGoogleAuthUiState(false, "");
           state.homeShelves = null;
           await refreshLibrary();
-          if (els.authDialog.open) els.authDialog.close();
+          if (els.authDialog.open) closeDialogAnimated(els.authDialog);
           const r = poll.syncReport || {};
           toast(
             `Connected! Synced ${r.likedSynced ?? 0} liked songs and ${r.playlistsSynced ?? 0} playlists.`
@@ -5888,7 +5907,7 @@ window.addEventListener("terminusm:auth-complete", async (e) => {
     setGoogleAuthUiState(false, "");
     state.homeShelves = null;
     await refreshLibrary();
-    els.authDialog.close();
+    closeDialogAnimated(els.authDialog);
     const r = detail.syncReport || {};
     toast(
       `Connected! Synced ${r.likedSynced ?? 0} liked songs and ${r.albumsSynced ?? 0} albums locally.`
@@ -5907,9 +5926,12 @@ window.addEventListener("terminusm:auth-refreshed", async () => {
 
 els.headerAccountBtn.addEventListener("click", openAuthDialog);
 els.headerSyncBtn?.addEventListener("click", () => runSync({ silent: false }));
-els.closeAuthDialog.addEventListener("click", () => els.authDialog.close());
-els.cancelCookieAuth.addEventListener("click", () => els.authDialog.close());
-els.cancelOauthAuth.addEventListener("click", () => els.authDialog.close());
+els.closeAuthDialog.addEventListener("click", () => closeDialogAnimated(els.authDialog));
+els.cancelCookieAuth.addEventListener("click", () => closeDialogAnimated(els.authDialog));
+els.cancelOauthAuth.addEventListener("click", () => closeDialogAnimated(els.authDialog));
+els.authDialog?.addEventListener("click", (e) => {
+  if (e.target === els.authDialog) closeDialogAnimated(els.authDialog);
+});
 
 els.authTabs.forEach((tab) => {
   tab.addEventListener("click", () => {
@@ -5935,7 +5957,7 @@ els.cookieAuthForm.addEventListener("submit", async (e) => {
     els.cookieInput.value = "";
     state.homeShelves = null;
     await refreshLibrary();
-    els.authDialog.close();
+    closeDialogAnimated(els.authDialog);
     const r = res.syncReport;
     toast(`Connected! Synced ${r.likedSynced} liked songs and ${r.albumsSynced} albums.`);
     if (state.view === "explore") renderExplore();
@@ -5961,7 +5983,7 @@ els.oauthAuthForm.addEventListener("submit", async (e) => {
     });
     els.oauthInput.value = "";
     await refreshLibrary();
-    els.authDialog.close();
+    closeDialogAnimated(els.authDialog);
     const r = res.syncReport;
     toast(`Connected! Synced ${r.likedSynced} liked tracks and ${r.playlistsSynced} playlists.`);
   } catch (err) {
@@ -5975,14 +5997,14 @@ els.oauthAuthForm.addEventListener("submit", async (e) => {
 
 els.dialogSyncNowBtn.addEventListener("click", async () => {
   await runSync();
-  els.authDialog.close();
+  closeDialogAnimated(els.authDialog);
 });
 
 els.dialogDisconnectBtn.addEventListener("click", async () => {
   await apiFetch("/api/auth/disconnect", { method: "POST" });
   state.homeShelves = null;
   await refreshLibrary();
-  els.authDialog.close();
+  closeDialogAnimated(els.authDialog);
   toast("Disconnected YouTube account.");
 });
 
@@ -6092,9 +6114,12 @@ els.closeDrawerBtn.addEventListener("click", () => {
 
 els.drawerTabs.forEach((tab) => {
   tab.addEventListener("click", () => {
-    state.drawerTab = tab.dataset.drawerTab;
+    const nextTab = tab.dataset.drawerTab;
+    if (state.drawerTab === nextTab) return;
+    state.drawerTab = nextTab;
     syncDrawerTabsUI();
     renderDrawer();
+    animateSubpanelEnter(els.drawerBody);
   });
 });
 

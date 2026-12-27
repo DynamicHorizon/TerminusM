@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 220" width="860" height="220" role="img" aria-label="TerminusM — Pure-Rust Desktop Music Player">
+  <defs>
+    <radialGradient id="amberGlow" cx="18%" cy="50%" r="45%">
+      <stop offset="0%" stop-color="#F0A43E" stop-opacity="0.22" />
+      <stop offset="60%" stop-color="#F0A43E" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#0E1016" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="eqGrad" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#F0A43E" stop-opacity="0.10" />
+      <stop offset="55%" stop-color="#F0A43E" stop-opacity="0.48" />
+      <stop offset="100%" stop-color="#FBE2B8" stop-opacity="0.82" />
+    </linearGradient>
+    <linearGradient id="borderGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F0A43E" stop-opacity="0.42" />
+      <stop offset="50%" stop-color="#2D3344" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#F0A43E" stop-opacity="0.24" />
+    </linearGradient>
+  </defs>
+
+  <rect x="1" y="1" width="858" height="218" rx="20" fill="#0E1016" stroke="url(#borderGrad)" stroke-width="1.5" />
+  <rect x="1" y="1" width="858" height="218" rx="20" fill="url(#amberGlow)" />
+
+  <!-- Subtle Horizon-EQ motif on the right -->
+  <g fill="url(#eqGrad)">
+    <rect x="598" y="128" width="5" height="22" rx="2.5" />
+    <rect x="610" y="114" width="5" height="36" rx="2.5" />
+    <rect x="622" y="96" width="5" height="54" rx="2.5" />
+    <rect x="634" y="108" width="5" height="42" rx="2.5" />
+    <rect x="646" y="84" width="5" height="66" rx="2.5" />
+    <rect x="658" y="68" width="5" height="82" rx="2.5" />
+    <rect x="670" y="90" width="5" height="60" rx="2.5" />
+    <rect x="682" y="58" width="5" height="92" rx="2.5" />
+    <rect x="694" y="76" width="5" height="74" rx="2.5" />
+    <rect x="706" y="98" width="5" height="52" rx="2.5" />
+    <rect x="718" y="82" width="5" height="68" rx="2.5" />
+    <rect x="730" y="64" width="5" height="86" rx="2.5" />
+    <rect x="742" y="92" width="5" height="58" rx="2.5" />
+    <rect x="754" y="110" width="5" height="40" rx="2.5" />
+    <rect x="766" y="100" width="5" height="50" rx="2.5" />
+    <rect x="778" y="118" width="5" height="32" rx="2.5" />
+    <rect x="790" y="128" width="5" height="22" rx="2.5" />
+    <rect x="802" y="136" width="5" height="14" rx="2.5" />
+  </g>
+  <line x1="590" y1="152" x2="816" y2="152" stroke="#F0A43E" stroke-opacity="0.28" stroke-width="1" />
+
+  <!-- TerminusM Emblem -->
+  <g transform="translate(52, 54)">
+    <rect x="0" y="0" width="112" height="112" rx="26" fill="#151821" stroke="#F0A43E" stroke-opacity="0.5" stroke-width="2" />
+    <rect x="24" y="36" width="13.5" height="40" rx="6.75" fill="#F4F2EC" />
+    <rect x="49.25" y="21" width="13.5" height="70" rx="6.75" fill="#F0A43E" />
+    <rect x="74.5" y="42" width="13.5" height="28" rx="6.75" fill="#F4F2EC" />
+  </g>
+
+  <!-- Wordmark & Tagline -->
+  <text x="192" y="112" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="60" font-weight="800" letter-spacing="-1.8" fill="#F4F2EC">Terminus<tspan fill="#F0A43E">M</tspan></text>
+  <text x="194" y="148" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="500" letter-spacing="0.15" fill="#B2BAC9">Pure-Rust Desktop Music Player · Smart Studio 64-bit Audio · 100% Local</text>
+</svg>

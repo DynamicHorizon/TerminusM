@@ -16,8 +16,9 @@ TerminusM-Setup-x64.exe
 *.part
 terminusm_ck_*.txt
 
-# Local dev tool caches
+# Local dev tool caches & internal planning docs
 .impeccable/
+PRODUCT.md
 
 # OS & editor files
 .DS_Store

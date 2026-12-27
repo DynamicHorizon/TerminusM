@@ -458,6 +458,13 @@ button:disabled {
   font-weight: 600;
 }
 
+.nav-item:active,
+.settings-tab:active,
+.rail-lib-row:active,
+.btn:not(:disabled):active {
+  transform: scale(0.985);
+}
+
 .nav-count {
   margin-left: auto;
   font-family: var(--font-mono);
@@ -1520,6 +1527,11 @@ html.is-desktop .window-controls {
   padding: var(--density-row-pad) 14px;
   border-bottom: 1px solid var(--rule);
   transition: background-color 130ms ease;
+}
+
+.track-row:not(.track-row-head) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
 }
 
 .track-row.no-album {
@@ -2977,6 +2989,10 @@ html.is-desktop .window-controls {
   overflow-y: auto;
 }
 
+.stage-overlay:not([hidden]) {
+  will-change: transform, opacity;
+}
+
 .stage-ambient {
   position: absolute;
   inset: 0;
@@ -3552,6 +3568,10 @@ html.is-desktop .window-controls {
   color: var(--ink-primary);
   padding: 22px 24px;
   box-shadow: var(--shadow-popover);
+}
+
+.auth-dialog[open] {
+  will-change: transform, opacity;
 }
 
 .auth-dialog::backdrop {

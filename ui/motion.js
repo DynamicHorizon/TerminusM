@@ -456,6 +456,88 @@ export function animateToastOut(el, onDone) {
   });
 }
 
+export function openDialogAnimated(dialogEl) {
+  if (!dialogEl) return;
+  if (!dialogEl.open && typeof dialogEl.showModal === "function") {
+    dialogEl.showModal();
+  }
+  if (prefersReducedMotion()) {
+    dialogEl.style.opacity = "";
+    dialogEl.style.transform = "";
+    return;
+  }
+  animate(dialogEl, {
+    opacity: [0, 1],
+    scale: [0.95, 1],
+    translateY: [10, 0],
+    duration: 210,
+    ease: "outExpo",
+    onComplete: () => {
+      dialogEl.style.opacity = "";
+      dialogEl.style.transform = "";
+    },
+  });
+}
+
+export function closeDialogAnimated(dialogEl, onDone) {
+  if (!dialogEl || !dialogEl.open) {
+    if (onDone) onDone();
+    return;
+  }
+  if (prefersReducedMotion()) {
+    dialogEl.close();
+    dialogEl.style.opacity = "";
+    dialogEl.style.transform = "";
+    if (onDone) onDone();
+    return;
+  }
+  animate(dialogEl, {
+    opacity: [1, 0],
+    scale: [1, 0.96],
+    translateY: [0, 6],
+    duration: 140,
+    ease: "inQuad",
+    onComplete: () => {
+      if (dialogEl.open) dialogEl.close();
+      dialogEl.style.opacity = "";
+      dialogEl.style.transform = "";
+      if (onDone) onDone();
+    },
+  });
+}
+
+export function animatePopoverIn(el) {
+  if (!el || prefersReducedMotion()) return;
+  animate(el, {
+    opacity: [0, 1],
+    translateY: [-6, 0],
+    duration: 150,
+    ease: "outExpo",
+    onComplete: () => {
+      el.style.opacity = "";
+      el.style.transform = "";
+    },
+  });
+}
+
+export function animateSubpanelEnter(el) {
+  if (!el) return;
+  if (prefersReducedMotion()) {
+    animate(el, { opacity: [0.85, 1], duration: 110, ease: "outQuad" });
+    return;
+  }
+  animate(el, {
+    opacity: [0.55, 1],
+    translateY: [6, 0],
+    duration: 170,
+    ease: "outExpo",
+    onComplete: () => {
+      el.style.opacity = "";
+      el.style.transform = "";
+    },
+  });
+}
+
 const FREQ_MIN_HZ = 32;
 const FREQ_MAX_HZ = 16000;
 const STUDIO_TICKS = [
@@ -493,6 +575,11 @@ export class AcousticSpectrum {
     this.active = true;
 
     this.accentRgb = [240, 164, 62];
+    this.gradKey = "";
+    this.cachedBarGrad = null;
+    this.cachedEchoGrad = null;
+    this.cachedWaveGrad = null;
+    this.cachedCrestGrad = null;
     this.levels = new Float32Array(this.barCount);
     this.echoLevels = new Float32Array(this.barCount);
     this.peaks = new Float32Array(this.barCount);
@@ -812,14 +899,52 @@ export class AcousticSpectrum {
     }
   }
 
+  ensureCachedGradients(w, h, pal) {
+    const { r, g, b, hiR, hiG, hiB, loR, loG, loB } = pal;
+    const key = `${this.mode}|${Math.round(w)}|${Math.round(h)}|${r},${g},${b}`;
+    if (this.gradKey === key) return;
+    this.gradKey = key;
+    const ctx = this.ctx;
+    if (this.mode === "horizon-eq") {
+      const barGrad = ctx.createLinearGradient(0, h, 0, 1);
+      barGrad.addColorStop(0, `rgba(${loR}, ${loG}, ${loB}, 0.58)`);
+      barGrad.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, 0.92)`);
+      barGrad.addColorStop(1, `rgba(${hiR}, ${hiG}, ${hiB}, 0.98)`);
+      this.cachedBarGrad = barGrad;
+    } else if (this.mode === "aurora") {
+      const maxAmp = Math.max(8, h - 5);
+      const echoGrad = ctx.createLinearGradient(0, h - maxAmp, 0, h);
+      echoGrad.addColorStop(0, `rgba(${hiR}, ${hiG}, ${hiB}, 0.28)`);
+      echoGrad.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, 0.26)`);
+      echoGrad.addColorStop(1, `rgba(${loR}, ${loG}, ${loB}, 0.04)`);
+      this.cachedEchoGrad = echoGrad;
+
+      const waveGrad = ctx.createLinearGradient(0, h - maxAmp, 0, h);
+      waveGrad.addColorStop(0, `rgba(${hiR}, ${hiG}, ${hiB}, 0.56)`);
+      waveGrad.addColorStop(0.45, `rgba(${r}, ${g}, ${b}, 0.42)`);
+      waveGrad.addColorStop(1, `rgba(${loR}, ${loG}, ${loB}, 0.06)`);
+      this.cachedWaveGrad = waveGrad;
+
+      const crestGrad = ctx.createLinearGradient(0, 0, w, 0);
+      crestGrad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0.14)`);
+      crestGrad.addColorStop(0.25, `rgba(${r}, ${g}, ${b}, 0.85)`);
+      crestGrad.addColorStop(0.5, `rgba(${hiR}, ${hiG}, ${hiB}, 0.98)`);
+      crestGrad.addColorStop(0.75, `rgba(${r}, ${g}, ${b}, 0.85)`);
+      crestGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0.14)`);
+      this.cachedCrestGrad = crestGrad;
+    }
+  }
+
   drawHorizonEq() {
     const ctx = this.ctx;
     const w = this.width;
     const h = this.height;
     const n = this.barCount;
     const usableH = Math.max(12, h - 4);
-    const { r, g, b, hiR, hiG, hiB, loR, loG, loB } = this.getPalette();
+    const pal = this.getPalette();
+    const { r, g, b, hiR, hiG, hiB } = pal;
 
+    this.ensureCachedGradients(w, h, pal);
     ctx.clearRect(0, 0, w, h);
 
     // Subtle console baseline hairline
@@ -845,11 +970,7 @@ export class AcousticSpectrum {
       ctx.fillRect(0, h - glowH, w, glowH);
     }
 
-    // 3-stop luminous gradient: deep cover base -> saturated accent -> bright ivory crest
-    const barGrad = ctx.createLinearGradient(0, h, 0, 1);
-    barGrad.addColorStop(0, `rgba(${loR}, ${loG}, ${loB}, 0.58)`);
-    barGrad.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, 0.92)`);
-    barGrad.addColorStop(1, `rgba(${hiR}, ${hiG}, ${hiB}, 0.98)`);
+    const barGrad = this.cachedBarGrad;
 
     for (let i = 0; i < n; i++) {
       const distNorm = Math.abs(i - mid) / Math.max(1, mid);
@@ -901,8 +1022,10 @@ export class AcousticSpectrum {
     const totalPts = n * 2 - 1;
     const center = n - 1;
     const maxAmp = Math.max(8, h - 5);
-    const { r, g, b, hiR, hiG, hiB, loR, loG, loB } = this.getPalette();
+    const pal = this.getPalette();
+    const { r, g, b, hiR, hiG, hiB, loR, loG, loB } = pal;
 
+    this.ensureCachedGradients(w, h, pal);
     ctx.clearRect(0, 0, w, h);
 
     const xs = this.splineX;
@@ -936,14 +1059,10 @@ export class AcousticSpectrum {
 
     // Back echo fluid wave
     this.traceSmoothPath(ctx, xs, ys, totalPts, h);
-    const echoGrad = ctx.createLinearGradient(0, h - maxAmp, 0, h);
-    echoGrad.addColorStop(0, `rgba(${hiR}, ${hiG}, ${hiB}, 0.28)`);
-    echoGrad.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, 0.26)`);
-    echoGrad.addColorStop(1, `rgba(${loR}, ${loG}, ${loB}, 0.04)`);
-    ctx.fillStyle = echoGrad;
+    ctx.fillStyle = this.cachedEchoGrad;
     ctx.fill();
 
-    // Subtle harmonic peak rays rising off every 3rd band crest
+    // Subtle harmonic peak rays rising off every 3rd band crest (allocation-free)
     ctx.lineWidth = 1;
     for (let i = 0; i < totalPts; i += 3) {
       const dist = Math.abs(i - center);
@@ -951,10 +1070,7 @@ export class AcousticSpectrum {
       if (p < 0.16) continue;
       const pyTop = Math.max(1, h - 1 - p * maxAmp * 1.04);
       const pyBot = h - 1 - this.levels[dist] * (0.28 + 0.72 * this.edgeWindow[dist]) * maxAmp;
-      const rayGrad = ctx.createLinearGradient(xs[i], pyBot, xs[i], pyTop);
-      rayGrad.addColorStop(0, `rgba(${hiR}, ${hiG}, ${hiB}, ${Math.min(0.45, p * 0.65).toFixed(2)})`);
-      rayGrad.addColorStop(1, `rgba(${hiR}, ${hiG}, ${hiB}, 0)`);
-      ctx.strokeStyle = rayGrad;
+      ctx.strokeStyle = `rgba(${hiR}, ${hiG}, ${hiB}, ${Math.min(0.42, p * 0.56).toFixed(2)})`;
       ctx.beginPath();
       ctx.moveTo(xs[i], Math.min(h - 1, pyBot));
       ctx.lineTo(xs[i], pyTop);
@@ -968,22 +1084,12 @@ export class AcousticSpectrum {
       ys[i] = h - 1 - v * maxAmp;
     }
     this.traceSmoothPath(ctx, xs, ys, totalPts, h);
-    const waveGrad = ctx.createLinearGradient(0, h - maxAmp, 0, h);
-    waveGrad.addColorStop(0, `rgba(${hiR}, ${hiG}, ${hiB}, 0.56)`);
-    waveGrad.addColorStop(0.45, `rgba(${r}, ${g}, ${b}, 0.42)`);
-    waveGrad.addColorStop(1, `rgba(${loR}, ${loG}, ${loB}, 0.06)`);
-    ctx.fillStyle = waveGrad;
+    ctx.fillStyle = this.cachedWaveGrad;
     ctx.fill();
 
     // Glowing crest hairline
     this.traceSmoothPath(ctx, xs, ys, totalPts, null);
-    const crestGrad = ctx.createLinearGradient(0, 0, w, 0);
-    crestGrad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0.14)`);
-    crestGrad.addColorStop(0.25, `rgba(${r}, ${g}, ${b}, 0.85)`);
-    crestGrad.addColorStop(0.5, `rgba(${hiR}, ${hiG}, ${hiB}, 0.98)`);
-    crestGrad.addColorStop(0.75, `rgba(${r}, ${g}, ${b}, 0.85)`);
-    crestGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0.14)`);
-    ctx.strokeStyle = crestGrad;
+    ctx.strokeStyle = this.cachedCrestGrad;
     ctx.lineWidth = 1.8;
     ctx.lineJoin = "round";
     ctx.stroke();
