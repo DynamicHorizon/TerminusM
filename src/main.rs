@@ -32,7 +32,7 @@ use ytmusic::client::YtMusicClient;
 use ytmusic::stream::StreamResolver;
 
 #[derive(Parser, Debug)]
-#[command(name = "TerminusM", about = "Pure Rust YouTube Music desktop player")]
+#[command(name = "TerminusM", about = "Rust-powered YouTube Music desktop player")]
 struct Cli {
     /// Run in headless HTTP server mode instead of launching the native desktop window
     #[arg(long)]

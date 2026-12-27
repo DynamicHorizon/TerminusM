@@ -1,6 +1,6 @@
 ---
 name: TerminusM
-description: Obsidian Listening Room & Frameless Studio Console design system for a pure-Rust standalone desktop music player.
+description: Obsidian Listening Room & Frameless Studio Console design system for a Rust-powered standalone desktop music player.
 colors:
   studio-amber: "#f0a43e"
   studio-amber-hover: "#f6b85e"
@@ -106,7 +106,7 @@ components:
 
 **Creative North Star: "Obsidian Listening Room & Frameless Studio Console"**
 
-TerminusM is a standalone pure-Rust desktop music player combining Spotify-caliber dark audiophile craft with the tactile warmth of an acoustic mastering room. Built atop a frameless desktop shell with an in-process WebView2 custom protocol (`terminusm://`), it greets listeners with a choreographed 1.1s Anime.js v5 launch curtain before revealing an obsidian workspace lit softly by dominant colors extracted dynamically from active album artwork (`--ambient-rgb`).
+TerminusM is a standalone Rust-powered desktop music player combining Spotify-caliber dark audiophile craft with the tactile warmth of an acoustic mastering room. Built atop a frameless desktop shell with an in-process WebView2 custom protocol (`terminusm://`), it greets listeners with a choreographed 1.1s Anime.js v5 launch curtain before revealing an obsidian workspace lit softly by dominant colors extracted dynamically from active album artwork (`--ambient-rgb`).
 
 Rather than decorative neon shadows, hierarchy relies on stepped obsidian-to-midnight layering, warm luminous ivory ink (`#F4F2EC`), studio amber-gold (`#F0A43E`) bound strictly to primary playback controls and live acoustic signal bars, and expandable Now Playing visualization with 48-band real-time FFT telemetry and Spatial DSP controls.
 

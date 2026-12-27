@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="TerminusM — Pure-Rust Desktop Music Player" width="860" />
+  <img src="assets/banner.svg" alt="TerminusM — Rust-Powered Desktop Music Player" width="860" />
 </p>
 
 <p align="center">
@@ -10,14 +10,14 @@
 </p>
 
 <p align="center">
-  A standalone, pure-Rust desktop player for YouTube Music featuring <strong>Smart Studio</strong> 64-bit adaptive audio, WASAPI Shared/Exclusive output, seamless equal-power crossfade, invisible Google session renewal, offline playback, and 100% local privacy.
+  A standalone, Rust-powered desktop player for YouTube Music (Rust backend &amp; audio engine + embedded WebView2 UI) featuring <strong>Smart Studio</strong> 64-bit adaptive audio, WASAPI Shared/Exclusive output, seamless equal-power crossfade, invisible Google session renewal, offline playback, and 100% local privacy.
 </p>
 
 ---
 
 ## Highlights
 
-- **Pure-Rust Studio Engine** — Symphonia + `rusty-opus` decoding, Rubato resampling, lock-free ring buffer, WASAPI Shared / Direct Exclusive output, 15 ms de-click ramps (zero Pause/Play pops), and a `-1.2 dBTP` 4× oversampled True-Peak limiter.
+- **Rust Studio Audio Engine** — Symphonia + `rusty-opus` decoding, Rubato resampling, lock-free ring buffer, WASAPI Shared / Direct Exclusive output, 15 ms de-click ramps (zero Pause/Play pops), and a `-1.2 dBTP` 4× oversampled True-Peak limiter.
 - **Smart Studio (Auto)** — Continuous 10-character acoustic recognition powered by true complex Mid/Side vocal detection, pink-compensated RMS band weighting, 24-band onset flux, and dual-speed section-change tracking (quiet intro → heavy drop) with smooth morphing.
 - **Spotify-Smooth Crossfade & Gapless Playback** — S-curve equal-power crossfade (`2s / 3s / 5s / 8s`) or `0s` gapless transition with leading-silence trimming, outro bridging, and background preload.
 - **Seamless Google Sign-In** — One-click **Sign in via Google** syncs Liked Songs, Saved Albums, Playlists, and History locally. An invisible background WebView2 rotator automatically renews short-lived Google session cookies (`__Secure-1PSIDTS`) so you stay signed in without repeated reconnects.

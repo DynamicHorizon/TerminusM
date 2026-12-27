@@ -30,8 +30,8 @@ GitHub Releases use the `### New Features`, `### Improvements`, and `### Bug Fix
 ## [1.0.0] - 2026-12-25
 
 ### New Features
-- Pure-Rust desktop YouTube Music player with in-process WebView2 (`terminus-m.exe`, single binary).
-- Pure-Rust audio playback engine (`Symphonia`, `rusty-opus`, `Rubato`, `WASAPI Shared / Exclusive`) with 10-stage `f64` DSP and `-1.2 dBTP` True-Peak limiter.
+- Rust-powered desktop YouTube Music player with embedded WebView2 UI (`terminus-m.exe`, single binary).
+- Rust audio playback engine (`Symphonia`, `rusty-opus`, `Rubato`, `WASAPI Shared / Exclusive`) with 10-stage `f64` DSP and `-1.2 dBTP` True-Peak limiter.
 - Continuous acoustic-space **Auto Adaptive Studio** mastering and ISO 226 dynamic loudness compensation.
 - Equal-power crossfade (`2s / 3s / 5s / 8s`) and `0s` gapless background preload.
 - Native Windows SMTC media controls (`souvlaki`) and System Tray background playback.

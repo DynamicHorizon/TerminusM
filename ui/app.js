@@ -3896,7 +3896,7 @@ async function renderUpdatesTab({ isTabSwitch = false } = {}) {
             </div>
             <div class="about-kv-row">
               <span class="about-kv-key">Runtime</span>
-              <span class="about-kv-val">Pure Rust · In-Process WebView2</span>
+              <span class="about-kv-val">Rust Backend &amp; Audio · WebView2 UI</span>
             </div>
             <div class="about-kv-row">
               <span class="about-kv-key">Platform</span>

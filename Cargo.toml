@@ -5,7 +5,7 @@ edition = "2021"
 build = "build.rs"
 license = "Apache-2.0"
 repository = "https://github.com/DynamicHorizon/TerminusM"
-description = "TerminusM — Pure Rust desktop music player with YouTube Music search and account sync"
+description = "TerminusM — Rust-powered desktop music player with YouTube Music search and account sync"
 
 [dependencies]
 axum = "0.8"

@@ -32,9 +32,9 @@ body:
     attributes:
       label: Audio Engine Mode
       options:
-        - Pure-Rust WASAPI · Shared
-        - Pure-Rust WASAPI · Exclusive
-        - WebView Audio (Fallback)
+        - Studio Engine · Standard
+        - Studio Engine · Direct Exclusive
+        - Browser Audio (Compatibility)
         - N/A
   - type: textarea
     id: expected
