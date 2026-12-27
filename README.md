@@ -51,34 +51,13 @@ Download the latest release from [GitHub Releases](https://github.com/DynamicHor
 - **Zero telemetry / zero relay servers** — all session data, cache, offline tracks, and custom themes stay strictly inside `%LOCALAPPDATA%\TerminusM\`.
 - Built-in **Clear Audio Cache** and **Reset All Local Data** controls live inside **Settings → Updates & About**.
 
-## Build & Verify
+## Build from Source
 
 ```powershell
 cargo build --release
-pwsh -File scripts/audit.ps1 -BinaryPath target/release/terminus-m.exe
 ```
 
-## Updating From a Private Repo (Dev Testing)
-
-Pass a GitHub token via environment variable without hardcoding or committing it:
-
-```powershell
-$env:TERMINUSM_GH_TOKEN = gh auth token
-.\target\release\terminus-m.exe
-```
-
-Once the repository is public, no token is required.
-
-## Publishing a Release
-
-Push a semver tag to trigger [`.github/workflows/release.yml`](.github/workflows/release.yml), which runs Clippy, unit tests, builds both `TerminusM-Setup-x64.exe` (Inno Setup installer) and `terminus-m-windows-x64.exe` (portable binary), generates `SHA256SUMS.txt`, and extracts release notes from [`CHANGELOG.md`](CHANGELOG.md):
-
-```powershell
-git tag -a v1.0.1 -m "TerminusM v1.0.1"
-git push origin v1.0.1
-```
-
-Prerelease tags containing `-` (e.g., `v1.1.0-beta.1`) publish automatically to the **Beta** channel.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the full audit checklist, private-repo testing, and release publishing workflow.
 
 ## Documentation & Legal
 
