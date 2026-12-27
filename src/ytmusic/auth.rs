@@ -276,6 +276,29 @@ pub fn merge_set_cookie_headers(existing_cookie: &str, set_cookies: &[String]) -
     )
 }
 
+/// Check whether any short-lived or rotating Google auth cookies changed between snapshots.
+pub fn has_rotated_auth_cookies(prev_cookie: &str, next_cookie: &str) -> bool {
+    const ROTATING_KEYS: &[&str] = &[
+        "__Secure-1PSIDTS",
+        "__Secure-3PSIDTS",
+        "SAPISID",
+        "__Secure-1PAPISID",
+        "__Secure-3PAPISID",
+        "SIDCC",
+        "__Secure-1PSIDCC",
+        "__Secure-3PSIDCC",
+    ];
+    let prev = parse_cookie_map(prev_cookie);
+    let next = parse_cookie_map(next_cookie);
+    ROTATING_KEYS.iter().any(|&key| {
+        if let Some(new_val) = next.get(key) {
+            prev.get(key) != Some(new_val)
+        } else {
+            false
+        }
+    })
+}
+
 /// Write a transient Netscape cookies.txt file for yt-dlp when authenticated.
 pub fn to_netscape_cookies_txt(cookie_header: &str) -> String {
     let mut lines = vec!["# Netscape HTTP Cookie File".to_string()];
@@ -375,5 +398,18 @@ mod tests {
         assert!(updated.contains("__Secure-1PSIDTS=newts"));
         assert!(updated.contains("SIDCC=freshcc"));
         assert!(updated.contains("SAPISID=abc"));
+    }
+
+    #[test]
+    fn detects_rotated_google_psidts_and_sapisid_cookies() {
+        let base = "SAPISID=s1; __Secure-1PSIDTS=ts_old; SIDCC=cc1";
+        assert!(!has_rotated_auth_cookies(base, base));
+        assert!(!has_rotated_auth_cookies(base, "SAPISID=s1; __Secure-1PSIDTS=ts_old; PREF=f6=4000"));
+        assert!(has_rotated_auth_cookies(base, "SAPISID=s1; __Secure-1PSIDTS=ts_new; SIDCC=cc1"));
+        assert!(has_rotated_auth_cookies(base, "SAPISID=s2; __Secure-1PSIDTS=ts_old; SIDCC=cc1"));
+        assert!(has_rotated_auth_cookies(
+            "SAPISID=s1",
+            "SAPISID=s1; __Secure-3PSIDTS=added_ts"
+        ));
     }
 }

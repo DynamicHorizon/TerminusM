@@ -154,6 +154,7 @@ fn spawn_home_warmup(rt: &tokio::runtime::Runtime, state: &AppState) {
 
     let sync_state = state.clone();
     rt.spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(900)).await;
         let _ = auto_sync_if_connected(&sync_state, 120).await;
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
         interval.tick().await;
@@ -352,6 +353,11 @@ enum UserEvent {
     OpenGoogleLogin,
     CheckGoogleAuthCookies,
     GoogleAuthResult(Result<serde_json::Value, String>),
+    RequestSilentCookieRefresh(api::CookieRefreshRequest),
+    CheckSilentAuthCookies { gen: u64, attempt: u8 },
+    SilentAuthInteractiveDetected(u64),
+    SilentAuthTimeout(u64),
+    NotifyAuthRefreshed,
     OpenDataDir,
     OpenThemesDir,
     OpenExternalUrl(String),
@@ -374,6 +380,39 @@ fn is_youtube_music_url(raw_url: &str) -> bool {
         .ok()
         .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("music.youtube.com")))
         .unwrap_or(false)
+}
+
+fn is_google_interactive_login_url(raw_url: &str) -> bool {
+    let Ok(u) = url::Url::parse(raw_url) else {
+        return false;
+    };
+    let Some(host) = u.host_str() else {
+        return false;
+    };
+    if !host.eq_ignore_ascii_case("accounts.google.com") {
+        return false;
+    }
+    let path = u.path().to_ascii_lowercase();
+    path.starts_with("/v3/signin")
+        || path.starts_with("/servicelogin")
+        || path.starts_with("/accountchooser")
+        || path.starts_with("/signin")
+}
+
+fn collect_ytm_cookie_header(wv: &wry::WebView) -> String {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for target in [
+        "https://youtube.com",
+        "https://www.youtube.com",
+        "https://music.youtube.com",
+    ] {
+        if let Ok(cookies) = wv.cookies_for_url(target) {
+            for c in cookies {
+                pairs.push((c.name().to_string(), c.value().to_string()));
+            }
+        }
+    }
+    build_cookie_header_from_pairs(&pairs)
 }
 
 fn build_cookie_header_from_pairs(pairs: &[(String, String)]) -> String {
@@ -424,6 +463,7 @@ fn restore_main_window(window: &tao::window::Window) {
 
 const GOOGLE_YTM_LOGIN_URL: &str =
     "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&prompt=select_account&continue=https%3A%2F%2Fmusic.youtube.com%2F&hl=en";
+const YOUTUBE_MUSIC_HOME_URL: &str = "https://music.youtube.com/";
 
 fn launch_desktop_window(
     router: axum::Router,
@@ -431,6 +471,7 @@ fn launch_desktop_window(
     rt: tokio::runtime::Runtime,
     data_dir: PathBuf,
     icon_path: PathBuf,
+    mut cookie_refresh_rx: tokio::sync::mpsc::UnboundedReceiver<api::CookieRefreshRequest>,
 ) {
     use tao::dpi::LogicalSize;
     use tao::event::{Event, WindowEvent};
@@ -615,7 +656,24 @@ fn launch_desktop_window(
     win_identity::spawn_volume_mixer_brander(icon_path);
     let mut auth_popup: Option<(tao::window::Window, wry::WebView)> = None;
     let mut auth_sync_in_flight = false;
+    let mut silent_auth: Option<(u64, tao::window::Window, wry::WebView, String)> = None;
+    let mut silent_gen: u64 = 0;
+    let mut silent_waiters: Vec<tokio::sync::oneshot::Sender<Result<String, String>>> = Vec::new();
+    let mut last_silent_ok: Option<Instant> = None;
+    let mut last_silent_fail: Option<Instant> = None;
     let proxy_loop = event_loop.create_proxy();
+
+    let proxy_bridge = event_loop.create_proxy();
+    rt_handle.spawn(async move {
+        while let Some(req) = cookie_refresh_rx.recv().await {
+            if proxy_bridge
+                .send_event(UserEvent::RequestSilentCookieRefresh(req))
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
 
     event_loop.run(move |event, event_loop_target, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -773,16 +831,7 @@ fn launch_desktop_window(
                         return;
                     };
 
-                    let mut pairs: Vec<(String, String)> = Vec::new();
-                    for target in ["https://youtube.com", "https://music.youtube.com"] {
-                        if let Ok(cookies) = auth_wv.cookies_for_url(target) {
-                            for c in cookies {
-                                pairs.push((c.name().to_string(), c.value().to_string()));
-                            }
-                        }
-                    }
-
-                    let candidate = build_cookie_header_from_pairs(&pairs);
+                    let candidate = collect_ytm_cookie_header(auth_wv);
                     if extract_cookie_header(&candidate).is_err() {
                         return;
                     }
@@ -814,12 +863,210 @@ fn launch_desktop_window(
                 }
                 UserEvent::GoogleAuthResult(res) => {
                     auth_sync_in_flight = false;
+                    if res.is_ok() {
+                        last_silent_fail = None;
+                        last_silent_ok = Some(Instant::now());
+                    }
                     let payload = match res {
                         Ok(val) => val,
                         Err(err) => serde_json::json!({ "ok": false, "error": err }),
                     };
                     if let Some(ref mwv) = main_webview {
                         let script = js_dispatch_event("terminusm:auth-complete", &payload);
+                        let _ = mwv.evaluate_script(&script);
+                    }
+                }
+                UserEvent::RequestSilentCookieRefresh(req) => {
+                    if auth_popup.is_some() {
+                        let _ = req
+                            .reply
+                            .send(Err("Interactive sign-in is already open".to_string()));
+                        return;
+                    }
+                    if !req.force {
+                        if last_silent_ok
+                            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60))
+                        {
+                            if let Some(cookie) = state
+                                .db
+                                .load_auth()
+                                .ok()
+                                .filter(|a| a.mode == crate::models::AuthMode::Cookie)
+                                .and_then(|a| a.cookie_header)
+                                .filter(|c| extract_cookie_header(c).is_ok())
+                            {
+                                let _ = req.reply.send(Ok(cookie));
+                                return;
+                            }
+                        }
+                        if last_silent_fail
+                            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(600))
+                        {
+                            let _ = req
+                                .reply
+                                .send(Err("Silent refresh cooldown active".to_string()));
+                            return;
+                        }
+                    }
+
+                    silent_waiters.push(req.reply);
+                    if silent_auth.is_some() {
+                        return;
+                    }
+
+                    silent_gen = silent_gen.wrapping_add(1);
+                    let cur_gen = silent_gen;
+                    let prev_cookie = state
+                        .db
+                        .load_auth()
+                        .ok()
+                        .filter(|a| a.mode == crate::models::AuthMode::Cookie)
+                        .and_then(|a| a.cookie_header)
+                        .unwrap_or_default();
+
+                    let win_builder = WindowBuilder::new()
+                        .with_visible(false)
+                        .with_inner_size(LogicalSize::new(320.0, 240.0))
+                        .with_title("TerminusM Session Refresh");
+                    #[cfg(target_os = "windows")]
+                    let win_builder = {
+                        use tao::platform::windows::WindowBuilderExtWindows;
+                        win_builder.with_skip_taskbar(true)
+                    };
+
+                    let Ok(swin) = win_builder.build(event_loop_target) else {
+                        last_silent_fail = Some(Instant::now());
+                        for w in silent_waiters.drain(..) {
+                            let _ = w.send(Err("Unable to create background refresh window".to_string()));
+                        }
+                        return;
+                    };
+
+                    let proxy_page = proxy_loop.clone();
+                    let rt_page = rt_handle.clone();
+                    let sbuilder = WebViewBuilder::with_web_context(&mut auth_web_context)
+                        .with_visible(false)
+                        .with_on_page_load_handler(move |load_event, url| {
+                            if !matches!(load_event, PageLoadEvent::Finished) {
+                                return;
+                            }
+                            if is_youtube_music_url(&url) {
+                                for (attempt, delay_ms) in [(1u8, 1200u64), (2u8, 3200u64), (3u8, 6000u64)] {
+                                    let p = proxy_page.clone();
+                                    rt_page.spawn(async move {
+                                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                                        let _ = p.send_event(UserEvent::CheckSilentAuthCookies {
+                                            gen: cur_gen,
+                                            attempt,
+                                        });
+                                    });
+                                }
+                            } else if is_google_interactive_login_url(&url) {
+                                let p = proxy_page.clone();
+                                rt_page.spawn(async move {
+                                    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+                                    let _ = p.send_event(UserEvent::SilentAuthInteractiveDetected(cur_gen));
+                                });
+                            }
+                        })
+                        .with_url(YOUTUBE_MUSIC_HOME_URL);
+
+                    #[cfg(any(
+                        target_os = "windows",
+                        target_os = "macos",
+                        target_os = "ios",
+                        target_os = "android"
+                    ))]
+                    let swv_res = sbuilder.build(&swin);
+                    #[cfg(not(any(
+                        target_os = "windows",
+                        target_os = "macos",
+                        target_os = "ios",
+                        target_os = "android"
+                    )))]
+                    let swv_res = {
+                        use tao::platform::unix::WindowExtUnix;
+                        use wry::WebViewBuilderExtUnix;
+                        let vbox = swin.default_vbox().unwrap();
+                        sbuilder.build_gtk(vbox)
+                    };
+
+                    match swv_res {
+                        Ok(swv) => {
+                            let proxy_to = proxy_loop.clone();
+                            rt_handle.spawn(async move {
+                                tokio::time::sleep(std::time::Duration::from_secs(16)).await;
+                                let _ = proxy_to.send_event(UserEvent::SilentAuthTimeout(cur_gen));
+                            });
+                            silent_auth = Some((cur_gen, swin, swv, prev_cookie));
+                        }
+                        Err(e) => {
+                            last_silent_fail = Some(Instant::now());
+                            for w in silent_waiters.drain(..) {
+                                let _ = w.send(Err(format!("Failed to launch background WebView: {e}")));
+                            }
+                        }
+                    }
+                }
+                UserEvent::CheckSilentAuthCookies { gen, attempt } => {
+                    let Some((active_gen, _, ref swv, ref prev_cookie)) = silent_auth else {
+                        return;
+                    };
+                    if active_gen != gen {
+                        return;
+                    }
+                    let candidate = collect_ytm_cookie_header(swv);
+                    if extract_cookie_header(&candidate).is_ok()
+                        && (attempt >= 3
+                            || ytmusic::auth::has_rotated_auth_cookies(prev_cookie, &candidate))
+                    {
+                        let _ = silent_auth.take();
+                        last_silent_ok = Some(Instant::now());
+                        last_silent_fail = None;
+                        let _ = state.db.update_cookie_header(&candidate);
+                        let _ = state.db.set_session_expired(false);
+                        for w in silent_waiters.drain(..) {
+                            let _ = w.send(Ok(candidate.clone()));
+                        }
+                        let proxy_ui = proxy_loop.clone();
+                        rt_handle.spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                            let _ = proxy_ui.send_event(UserEvent::NotifyAuthRefreshed);
+                        });
+                    }
+                }
+                UserEvent::SilentAuthInteractiveDetected(gen) => {
+                    let still_interactive = match silent_auth {
+                        Some((active_gen, _, ref swv, _)) if active_gen == gen => swv
+                            .url()
+                            .ok()
+                            .is_some_and(|u| is_google_interactive_login_url(&u)),
+                        _ => false,
+                    };
+                    if still_interactive {
+                        let _ = silent_auth.take();
+                        last_silent_fail = Some(Instant::now());
+                        for w in silent_waiters.drain(..) {
+                            let _ = w.send(Err("Google requires interactive sign-in".to_string()));
+                        }
+                    }
+                }
+                UserEvent::SilentAuthTimeout(gen) => {
+                    let matches_gen = matches!(silent_auth, Some((active_gen, _, _, _)) if active_gen == gen);
+                    if matches_gen {
+                        let _ = silent_auth.take();
+                        last_silent_fail = Some(Instant::now());
+                        for w in silent_waiters.drain(..) {
+                            let _ = w.send(Err("Silent session refresh timed out".to_string()));
+                        }
+                    }
+                }
+                UserEvent::NotifyAuthRefreshed => {
+                    if let Some(ref mwv) = main_webview {
+                        let script = js_dispatch_event(
+                            "terminusm:auth-refreshed",
+                            &serde_json::json!({ "ok": true }),
+                        );
                         let _ = mwv.evaluate_script(&script);
                     }
                 }
@@ -857,6 +1104,8 @@ fn launch_desktop_window(
                             let _ = mwv.evaluate_script(&script);
                         }
                     } else if ev.id == quit_id {
+                        let _ = silent_auth.take();
+                        silent_waiters.clear();
                         let _ = auth_popup.take();
                         let _ = main_webview.take();
                         let _ = tray_icon.take();
@@ -891,6 +1140,8 @@ fn launch_desktop_window(
                     }
                 }
                 UserEvent::QuitApp => {
+                    let _ = silent_auth.take();
+                    silent_waiters.clear();
                     let _ = auth_popup.take();
                     let _ = main_webview.take();
                     let _ = tray_icon.take();
@@ -948,6 +1199,12 @@ fn main() {
         db.clone(),
         rt.handle().clone(),
     ));
+    let (cookie_refresh_tx, cookie_refresh_rx) = if cli.web {
+        (None, None)
+    } else {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        (Some(tx), Some(rx))
+    };
     let updater = Arc::new(updater::AppUpdater::new());
     let initial_session = db.load_playback_session();
     let state = AppState {
@@ -959,6 +1216,7 @@ fn main() {
         home_cache: Arc::new(RwLock::new(None)),
         playback_session: Arc::new(RwLock::new(initial_session)),
         browser_oauth: Arc::new(RwLock::new(BrowserOAuthState::default())),
+        cookie_refresh_tx,
         data_dir: data_dir.clone(),
     };
 
@@ -980,14 +1238,22 @@ fn main() {
 
     // Native desktop mode: zero console window, zero TCP server (pure in-process custom protocol)
     let icon_path = win_identity::init_app_identity(&data_dir);
-    launch_desktop_window(router, state, rt, data_dir, icon_path);
+    launch_desktop_window(
+        router,
+        state,
+        rt,
+        data_dir,
+        icon_path,
+        cookie_refresh_rx.expect("desktop cookie refresh rx"),
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        build_app_icon, build_cookie_header_from_pairs, build_tray_icon, is_youtube_music_url,
-        normalize_custom_protocol_path, sanitize_tray_tooltip,
+        build_app_icon, build_cookie_header_from_pairs, build_tray_icon,
+        is_google_interactive_login_url, is_youtube_music_url, normalize_custom_protocol_path,
+        sanitize_tray_tooltip,
     };
 
     #[test]
@@ -1029,6 +1295,35 @@ mod tests {
         assert!(is_youtube_music_url("https://music.youtube.com/library"));
         assert!(!is_youtube_music_url("https://accounts.google.com/ServiceLogin"));
         assert!(!is_youtube_music_url("https://www.youtube.com/"));
+    }
+
+    #[test]
+    fn distinguishes_interactive_google_login_from_rotate_cookies() {
+        assert!(is_google_interactive_login_url(
+            "https://accounts.google.com/v3/signin/identifier?continue=https%3A%2F%2Fmusic.youtube.com"
+        ));
+        assert!(is_google_interactive_login_url(
+            "https://accounts.google.com/ServiceLogin?service=youtube"
+        ));
+        assert!(is_google_interactive_login_url(
+            "https://accounts.google.com/AccountChooser/signinchooser"
+        ));
+        assert!(is_google_interactive_login_url(
+            "https://accounts.google.com/signin/v2/challenge/pwd"
+        ));
+        assert!(!is_google_interactive_login_url(
+            "https://accounts.google.com/RotateCookiesPage?og_pid=67"
+        ));
+        assert!(!is_google_interactive_login_url(
+            "https://accounts.google.com/RotateCookies"
+        ));
+        assert!(!is_google_interactive_login_url(
+            "https://accounts.google.com/CheckCookie"
+        ));
+        assert!(!is_google_interactive_login_url(
+            "https://accounts.google.com/PassiveLogin"
+        ));
+        assert!(!is_google_interactive_login_url("https://music.youtube.com/"));
     }
 
     #[test]

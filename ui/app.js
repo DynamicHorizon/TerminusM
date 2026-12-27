@@ -5899,6 +5899,12 @@ window.addEventListener("terminusm:auth-complete", async (e) => {
   }
 });
 
+window.addEventListener("terminusm:auth-refreshed", async () => {
+  state.homeShelves = null;
+  await refreshLibrary();
+  if (state.view === "explore") renderExplore();
+});
+
 els.headerAccountBtn.addEventListener("click", openAuthDialog);
 els.headerSyncBtn?.addEventListener("click", () => runSync({ silent: false }));
 els.closeAuthDialog.addEventListener("click", () => els.authDialog.close());

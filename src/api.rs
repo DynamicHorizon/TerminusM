@@ -65,6 +65,12 @@ impl Default for BrowserOAuthState {
     }
 }
 
+#[derive(Debug)]
+pub struct CookieRefreshRequest {
+    pub force: bool,
+    pub reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: Arc<Database>,
@@ -75,6 +81,7 @@ pub struct AppState {
     pub home_cache: HomeCache,
     pub playback_session: Arc<RwLock<Option<PlaybackSession>>>,
     pub browser_oauth: Arc<RwLock<BrowserOAuthState>>,
+    pub cookie_refresh_tx: Option<tokio::sync::mpsc::UnboundedSender<CookieRefreshRequest>>,
     pub data_dir: PathBuf,
 }
 
@@ -677,6 +684,15 @@ async fn toggle_like(
                         .is_ok()
                     {
                         remote_synced = true;
+                    } else if let Some(fresh_cookie) = try_silent_cookie_refresh(&state, false).await {
+                        if state
+                            .ytm
+                            .rate_song(&payload.track.video_id, payload.liked, &fresh_cookie)
+                            .await
+                            .is_ok()
+                        {
+                            remote_synced = true;
+                        }
                     }
                 }
             }
@@ -1055,7 +1071,7 @@ pub async fn complete_cookie_auth(
         .save_auth(&stored)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
-    let report = run_sync_internal(state, &stored).await.map_err(|(st, j)| {
+    let report = run_sync_internal(state, &stored, false).await.map_err(|(st, j)| {
         let msg = j
             .0
             .get("error")
@@ -1118,7 +1134,7 @@ async fn connect_oauth(
         .save_auth(&stored)
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
-    let report = run_sync_internal(&state, &stored).await?;
+    let report = run_sync_internal(&state, &stored, false).await?;
     *state.home_cache.write().await = None;
     let status = state
         .db
@@ -1344,7 +1360,7 @@ async fn start_browser_oauth(
             return;
         }
 
-        let report_res = run_sync_internal(&bg_state, &stored).await;
+        let report_res = run_sync_internal(&bg_state, &stored, false).await;
         *bg_state.home_cache.write().await = None;
         match report_res {
             Ok(report) => {
@@ -1426,6 +1442,22 @@ async fn disconnect_auth(
     Ok(Json(attach_data_dir(&state, status)))
 }
 
+async fn try_silent_cookie_refresh(state: &AppState, force: bool) -> Option<String> {
+    let tx = state.cookie_refresh_tx.as_ref()?;
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    if tx.send(CookieRefreshRequest { force, reply: reply_tx }).is_err() {
+        return None;
+    }
+    match tokio::time::timeout(Duration::from_secs(20), reply_rx).await {
+        Ok(Ok(Ok(fresh))) if extract_cookie_header(&fresh).is_ok() => {
+            let _ = state.db.update_cookie_header(&fresh);
+            let _ = state.db.set_session_expired(false);
+            Some(fresh)
+        }
+        _ => None,
+    }
+}
+
 async fn sync_library(State(state): State<AppState>) -> Result<Json<SyncReport>, ApiError> {
     let auth = state
         .db
@@ -1437,7 +1469,7 @@ async fn sync_library(State(state): State<AppState>) -> Result<Json<SyncReport>,
             "Connect your YouTube account first before syncing.",
         ));
     }
-    let report = run_sync_internal(&state, &auth).await?;
+    let report = run_sync_internal(&state, &auth, true).await?;
     Ok(Json(report))
 }
 
@@ -1446,22 +1478,51 @@ pub async fn auto_sync_if_connected(state: &AppState, min_interval_secs: i64) ->
     if auth.mode == AuthMode::None {
         return None;
     }
-    if let Some(ref iso) = auth.last_synced_at {
-        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(iso) {
-            let age = Utc::now().signed_duration_since(dt.with_timezone(&Utc)).num_seconds();
-            if age < min_interval_secs {
-                return None;
+    let is_expired = state
+        .db
+        .get_auth_status()
+        .map(|s| s.session_expired)
+        .unwrap_or(false);
+    let should_heal_expired =
+        is_expired && auth.mode == AuthMode::Cookie && state.cookie_refresh_tx.is_some();
+    if !should_heal_expired {
+        if let Some(ref iso) = auth.last_synced_at {
+            if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(iso) {
+                let age = Utc::now().signed_duration_since(dt.with_timezone(&Utc)).num_seconds();
+                if age < min_interval_secs {
+                    return None;
+                }
             }
         }
     }
-    run_sync_internal(state, &auth).await.ok()
+    run_sync_internal(state, &auth, should_heal_expired).await.ok()
 }
 
-async fn run_sync_internal(state: &AppState, auth: &StoredAuth) -> Result<SyncReport, ApiError> {
+async fn run_sync_internal(
+    state: &AppState,
+    auth: &StoredAuth,
+    force_refresh: bool,
+) -> Result<SyncReport, ApiError> {
     let prev_synced_at = auth.last_synced_at.clone();
     let mut cur_auth = auth.clone();
     if let Err(e) = ensure_fresh_oauth_token(state, &mut cur_auth, false).await {
         tracing::warn!("OAuth pre-sync token refresh failed: {e}");
+    }
+
+    let mut did_silent_cookie_refresh = false;
+    let is_expired = state
+        .db
+        .get_auth_status()
+        .map(|s| s.session_expired)
+        .unwrap_or(false);
+    if cur_auth.mode == AuthMode::Cookie
+        && is_expired
+        && state.cookie_refresh_tx.is_some()
+    {
+        if let Some(fresh_cookie) = try_silent_cookie_refresh(state, force_refresh).await {
+            cur_auth.cookie_header = Some(fresh_cookie);
+            did_silent_cookie_refresh = true;
+        }
     }
 
     let first_attempt = state.ytm.sync_account_library(&cur_auth).await;
@@ -1476,6 +1537,43 @@ async fn run_sync_internal(state: &AppState, auth: &StoredAuth) -> Result<SyncRe
                 .await
                 .unwrap_or(false)
             {
+                match state.ytm.sync_account_library(&cur_auth).await {
+                    Ok(d) => d,
+                    Err(e2) if e2.contains("SESSION_EXPIRED") => {
+                        let _ = state.db.set_session_expired(true);
+                        let clean_msg = e2
+                            .strip_prefix("SESSION_EXPIRED:")
+                            .unwrap_or(&e2)
+                            .trim()
+                            .to_string();
+                        return Err((
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({ "error": clean_msg, "code": "SESSION_EXPIRED" })),
+                        ));
+                    }
+                    Err(e2) => return Err(err_resp(StatusCode::BAD_GATEWAY, e2)),
+                }
+            } else {
+                let _ = state.db.set_session_expired(true);
+                let clean_msg = e
+                    .strip_prefix("SESSION_EXPIRED:")
+                    .unwrap_or(&e)
+                    .trim()
+                    .to_string();
+                return Err((
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({ "error": clean_msg, "code": "SESSION_EXPIRED" })),
+                ));
+            }
+        }
+        Err(e)
+            if e.contains("SESSION_EXPIRED")
+                && cur_auth.mode == AuthMode::Cookie
+                && !did_silent_cookie_refresh
+                && state.cookie_refresh_tx.is_some() =>
+        {
+            if let Some(fresh_cookie) = try_silent_cookie_refresh(state, force_refresh).await {
+                cur_auth.cookie_header = Some(fresh_cookie);
                 match state.ytm.sync_account_library(&cur_auth).await {
                     Ok(d) => d,
                     Err(e2) if e2.contains("SESSION_EXPIRED") => {
@@ -2191,6 +2289,7 @@ mod tests {
             home_cache: Arc::new(RwLock::new(None)),
             playback_session: Arc::new(RwLock::new(None)),
             browser_oauth: Arc::new(RwLock::new(BrowserOAuthState::default())),
+            cookie_refresh_tx: None,
             data_dir,
         };
 
@@ -2212,5 +2311,72 @@ mod tests {
         let hint = resp.oauth_client_id_hint.unwrap();
         assert!(hint.contains('…'));
         assert!(!hint.contains("myproject1234"));
+    }
+
+    #[tokio::test]
+    async fn silent_cookie_refresh_recovers_and_persists_fresh_cookie() {
+        use super::{
+            try_silent_cookie_refresh, AppState, AuthMode, BrowserOAuthState,
+            CookieRefreshRequest, Database, StoredAuth, StreamResolver, YtMusicClient,
+        };
+        use std::sync::Arc;
+        use tokio::sync::RwLock;
+        let db = Arc::new(Database::open_in_memory().unwrap());
+        db.save_auth(&StoredAuth {
+            mode: AuthMode::Cookie,
+            cookie_header: Some("SAPISID=old_sapi; __Secure-1PSIDTS=old_ts".to_string()),
+            oauth_token: None,
+            oauth_refresh_token: None,
+            oauth_expires_at: None,
+            account_name: Some("Test User".to_string()),
+            account_handle: Some("@test".to_string()),
+            account_avatar: None,
+            last_synced_at: None,
+        })
+        .unwrap();
+        db.set_session_expired(true).unwrap();
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<CookieRefreshRequest>();
+        tokio::spawn(async move {
+            if let Some(req) = rx.recv().await {
+                assert!(req.force);
+                let _ = req.reply.send(Ok(
+                    "SAPISID=fresh_sapi; __Secure-1PSIDTS=fresh_ts".to_string()
+                ));
+            }
+        });
+
+        let ytm = YtMusicClient::new();
+        let data_dir = std::env::temp_dir().join("terminusm_api_cookie_refresh_test");
+        let stream_resolver = Arc::new(StreamResolver::new(ytm.http.clone(), &data_dir));
+        let audio_engine = Arc::new(crate::audio::NativeAudioEngine::new(
+            stream_resolver.clone(),
+            db.clone(),
+            tokio::runtime::Handle::current(),
+        ));
+        let state = AppState {
+            db: db.clone(),
+            ytm,
+            stream_resolver,
+            audio_engine,
+            updater: Arc::new(crate::updater::AppUpdater::new()),
+            home_cache: Arc::new(RwLock::new(None)),
+            playback_session: Arc::new(RwLock::new(None)),
+            browser_oauth: Arc::new(RwLock::new(BrowserOAuthState::default())),
+            cookie_refresh_tx: Some(tx),
+            data_dir,
+        };
+
+        let refreshed = try_silent_cookie_refresh(&state, true).await;
+        assert_eq!(
+            refreshed.as_deref(),
+            Some("SAPISID=fresh_sapi; __Secure-1PSIDTS=fresh_ts")
+        );
+        let auth = db.load_auth().unwrap();
+        assert!(!db.get_auth_status().unwrap().session_expired);
+        assert_eq!(
+            auth.cookie_header.as_deref(),
+            Some("SAPISID=fresh_sapi; __Secure-1PSIDTS=fresh_ts")
+        );
     }
 }
