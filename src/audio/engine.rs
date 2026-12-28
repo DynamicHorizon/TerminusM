@@ -18,9 +18,16 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use symphonia::core::io::MediaSource;
 
-const RINGBUF_FRAMES: usize = 19_200; // 400ms stereo @ 48 kHz
+const RINGBUF_CAPACITY_FRAMES: usize = 16_384; // ~341ms stereo @ 48 kHz max capacity
+const TARGET_RINGBUF_MS: usize = 110;
+const ENGINE_DEEP_IDLE_AFTER: Duration = Duration::from_secs(30);
 const DEFAULT_CROSSFADE_SEC: f64 = 3.0;
 const MAX_CROSSFADE_SEC: f64 = 8.0;
+
+pub fn target_ringbuf_frames(out_rate: u32) -> usize {
+    let desired = ((out_rate.max(8000) as usize) * TARGET_RINGBUF_MS) / 1000;
+    desired.clamp(2_400, RINGBUF_CAPACITY_FRAMES.saturating_sub(2_048))
+}
 
 pub fn equal_power_gains(t: f64) -> (f32, f32) {
     let u = t.clamp(0.0, 1.0);
@@ -41,6 +48,7 @@ enum EngineCommand {
     Loudness { video_id: String, loudness_db: f64 },
     SetCrossfade(f64),
     PreloadNext(Option<EnginePlayRequest>),
+    EnterIdleTrim,
     Shutdown,
 }
 
@@ -260,6 +268,17 @@ impl NativeAudioEngine {
         let _ = self.cmd_tx.send(EngineCommand::PreloadNext(req));
     }
 
+    pub fn enter_idle_trim(&self) {
+        let _ = self.cmd_tx.send(EngineCommand::EnterIdleTrim);
+    }
+
+    pub fn is_active_playback(&self) -> bool {
+        self.snapshot
+            .read()
+            .map(|g| g.playing || g.buffering)
+            .unwrap_or(false)
+    }
+
     pub fn shutdown(&self) {
         self.cancel_flag.store(true, Ordering::Release);
         let _ = self.cmd_tx.send(EngineCommand::Shutdown);
@@ -379,7 +398,7 @@ fn run_engine_worker(
     db: Arc<Database>,
     rt: tokio::runtime::Handle,
 ) {
-    let rb = HeapRb::<f32>::new(RINGBUF_FRAMES * 2);
+    let rb = HeapRb::<f32>::new(RINGBUF_CAPACITY_FRAMES * 2);
     let (mut prod, cons) = rb.split();
     let mut output = WasapiOutput::spawn(cons, WasapiMode::Shared);
 
@@ -419,6 +438,8 @@ fn run_engine_worker(
     let mut preloaded_next: Option<PreloadedTrack> = None;
     let mut active_xfade: Option<ActiveCrossfade> = None;
     let mut outro_silent_frames: u64 = 0;
+    let mut idle_since: Option<Instant> = None;
+    let mut deep_idle_trimmed = false;
 
     #[allow(clippy::too_many_arguments)]
     let publish_snapshot = |snap_lock: &Arc<RwLock<EngineStateSnapshot>>,
@@ -528,12 +549,80 @@ fn run_engine_worker(
             }
         }
 
-        // Drain pending commands non-blockingly when actively decoding, or wait when idle.
+        // Drain pending commands non-blockingly when actively decoding, slow-poll during idle grace,
+        // and block with zero wakeups once deep-idle is entered.
+        let completely_idle = !playing
+            && !buffering
+            && !preload_in_flight
+            && prescan_in_flight_vid.is_none();
+        if !completely_idle {
+            idle_since = None;
+            deep_idle_trimmed = false;
+        }
         let cmd_opt = if playing && decoder.is_some() {
             match cmd_rx.try_recv() {
                 Ok(c) => Some(c),
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => Some(EngineCommand::Shutdown),
+            }
+        } else if completely_idle {
+            let started = *idle_since.get_or_insert_with(Instant::now);
+            if started.elapsed() >= ENGINE_DEEP_IDLE_AFTER {
+                if !deep_idle_trimmed {
+                    raw_pcm.clear();
+                    raw_pcm.shrink_to(0);
+                    resampled_pcm.clear();
+                    resampled_pcm.shrink_to(0);
+                    if pending_offset >= pending_pcm.len() {
+                        pending_pcm.clear();
+                        pending_pcm.shrink_to(0);
+                        pending_offset = 0;
+                    }
+                    preloaded_next = None;
+                    publish_snapshot(
+                        &snapshot,
+                        &mut dsp,
+                        &output,
+                        &prod,
+                        &current_video_id,
+                        playing,
+                        buffering,
+                        play_seq,
+                        ended_seq,
+                        auto_transition_seq,
+                        crossfade_sec,
+                        position_base_sec,
+                        position_frames_pushed,
+                        duration_sec,
+                        out_rate,
+                        &last_error,
+                    );
+                    deep_idle_trimmed = true;
+                }
+                match cmd_rx.recv() {
+                    Ok(c) => Some(c),
+                    Err(_) => Some(EngineCommand::Shutdown),
+                }
+            } else {
+                let out_mode = output.status().active_mode;
+                let snap_mode = snapshot
+                    .read()
+                    .map(|g| g.wasapi_mode_active.clone())
+                    .unwrap_or_default();
+                if out_mode != snap_mode {
+                    match cmd_rx.try_recv() {
+                        Ok(c) => Some(c),
+                        Err(TryRecvError::Empty) => None,
+                        Err(TryRecvError::Disconnected) => Some(EngineCommand::Shutdown),
+                    }
+                } else {
+                    let wait_ms = if out_mode != "idle" { 25 } else { 250 };
+                    match cmd_rx.recv_timeout(Duration::from_millis(wait_ms)) {
+                        Ok(c) => Some(c),
+                        Err(mpsc::RecvTimeoutError::Timeout) => None,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => Some(EngineCommand::Shutdown),
+                    }
+                }
             }
         } else {
             match cmd_rx.recv_timeout(Duration::from_millis(60)) {
@@ -877,6 +966,16 @@ fn run_engine_worker(
                     }
                     queued_next = opt_req;
                 }
+                EngineCommand::EnterIdleTrim => {
+                    if !playing
+                        && !buffering
+                        && !preload_in_flight
+                        && prescan_in_flight_vid.is_none()
+                    {
+                        idle_since = Some(Instant::now() - ENGINE_DEEP_IDLE_AFTER);
+                        deep_idle_trimmed = false;
+                    }
+                }
             }
         }
 
@@ -1118,6 +1217,7 @@ fn run_engine_worker(
                 }
             }
 
+            let target_samples = target_ringbuf_frames(out_rate) * 2;
             if pending_offset < pending_pcm.len() {
                 let written = prod.push_slice(&pending_pcm[pending_offset..]);
                 pending_offset += written;
@@ -1126,7 +1226,7 @@ fn run_engine_worker(
                     pending_pcm.clear();
                     pending_offset = 0;
                 }
-            } else if !track_eof && prod.vacant_len() >= 2048 {
+            } else if !track_eof && prod.occupied_len() < target_samples && prod.vacant_len() >= 2048 {
                 if let Some(ref mut dec) = decoder {
                     match dec.decode_next_stereo(&mut raw_pcm) {
                         Ok(DecodeStep::Samples(n)) if n > 0 => {
@@ -1240,7 +1340,19 @@ fn run_engine_worker(
             }
         }
 
-        if last_snap_push.elapsed() >= Duration::from_millis(28) {
+        let out_mode = output.status().active_mode;
+        let mode_dirty = !playing
+            && !buffering
+            && snapshot
+                .read()
+                .map(|g| g.wasapi_mode_active != out_mode)
+                .unwrap_or(false);
+        let snap_interval = if playing || buffering || out_mode != "idle" {
+            Duration::from_millis(28)
+        } else {
+            Duration::from_millis(250)
+        };
+        if mode_dirty || last_snap_push.elapsed() >= snap_interval {
             last_snap_push = Instant::now();
             publish_snapshot(
                 &snapshot,
@@ -1302,5 +1414,17 @@ mod tests {
         assert!((pos - 125.0).abs() < 0.001);
         let clamped = compute_playback_position_sec(0.0, 48_000 * 220, 0.0, 48_000, 204.0);
         assert!((clamped - 204.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn target_ringbuf_frames_tracks_110ms_and_clamps() {
+        use super::{target_ringbuf_frames, RINGBUF_CAPACITY_FRAMES};
+        assert_eq!(target_ringbuf_frames(48_000), 5_280);
+        assert_eq!(target_ringbuf_frames(96_000), 10_560);
+        assert_eq!(
+            target_ringbuf_frames(192_000),
+            RINGBUF_CAPACITY_FRAMES - 2_048
+        );
+        assert_eq!(target_ringbuf_frames(8_000), 2_400);
     }
 }

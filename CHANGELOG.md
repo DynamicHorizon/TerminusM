@@ -3,6 +3,23 @@
 All notable changes to **TerminusM** are documented here.
 GitHub Releases use the `### New Features`, `### Improvements`, and `### Bug Fixes` headings so the in-app updater renders structured changelogs automatically.
 
+## [1.1.0-beta.5] - 2026-12-28
+
+### New Features
+- **Funk · Phonk Bounce Character (`FUNK BOUNCE`)**: added a dedicated MIR archetype and DSP strategy for compressed Brazilian Funk / Phonk / Montagem / Electro-Funk tracks (tightened 32–64 Hz sub kick punch, cleaner 250 Hz low-mids, tamed 4–8 kHz cowbell/distortion bite, drier punchy drums, and gentle stereo opening from narrow mono mixes).
+- **Persistent Desktop Window Geometry**: saves and restores your window size, position, and maximized state locally in `window_state.json`, with off-screen monitor protection.
+
+### Improvements
+- Increased the default desktop launch window size to `1600×960` logical pixels (clamped safely to `88% × 86%` of the primary monitor and centered on first launch).
+- **Audio Enhancements 2.1**: smoother polynomial 2f/3f Virtual Bass (`82–210 Hz`), centered mid-vs-side gating on Dynamic EQ `2.6 kHz` vocal lift (eliminates phantom `+1.0 dB` vocal boosts on wide/non-vocal sections), tighter `235 Hz` mud & `7.2 kHz` sibilance control, and subtle `10.5 kHz` air sheen.
+- **Spatial Sound 2.1**: added complementary mono-safe upper-mid decorrelation (`260 Hz–6.5 kHz`) to **Speaker Stage** for natural width even on narrow/mono mixes while keeping `< 150 Hz` bass locked mono, plus refined `3.4 kHz` / `7.8 kHz` headphone HRTF cues with loudness-matched wet/dry gain.
+- **Lower DSP Latency & Silky Transitions**: dynamic `~110 ms` low-latency ringbuffer target (inside a `16,384`-frame buffer), step-free crossfaders (`spatial_blend`, `enh_blend`, `autoeq_wet`) for Spatial / Audio Enhancements / AutoEQ toggles, slewed Auto lock-in blending (`primary` & `refine`) with 2× finer biquad interpolation (`16`-frame stride), synced `measured_lufs` loudness match telemetry, and widened `Funk · Phonk Bounce` stereo gate (`Width < 36%` when `Dynamics < 44%`).
+- **Background & Idle Low-Resource Mode**: event-driven WASAPI output & Windows Volume Mixer brander (zero idle wakeups), automatic engine deep-idle park & scratch buffer trim after inactivity, WebView2 `SetIsVisible(false)` + `MemoryUsageLevel::Low` + working-set trim when idle in tray/minimized, and automatic frontend poller/meter/RAF suspension when paused or hidden (with instant wake and uninterrupted background playback).
+
+### Bug Fixes
+- Fixed **backward seeking snapping back** on WebM/Opus streams by rewinding and re-probing the demuxer when `symphonia-format-mkv` fails to seek backward cleanly, and updated the UI seek bar to preview smoothly during drag, commit once on release, and guard against stale position polls (`500 ms`).
+- Fixed compressed, high-energy electronic/pop tracks (e.g. narrow mono Funk/Phonk and loud modern pop) being misclassified as **Acoustic · Intimate Solo** / **Acoustic · Organic Stage** by adding realistic `dynamics`, `energy`, and `sub_bass` acoustic guards.
+
 ## [1.1.0-beta.4] - 2026-12-27
 
 ### New Features

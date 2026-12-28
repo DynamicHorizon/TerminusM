@@ -113,14 +113,28 @@ fn describe_acoustic_character(
         && sub_bass < 0.42
     {
         ("jazz_live", "Jazz · Live Room", "JAZZ LIVE")
+    } else if sub_bass >= 0.32
+        && energy >= 0.44
+        && dynamics < 0.45
+        && (stereo < 0.30 || (stereo < 0.36 && dynamics < 0.44) || tempo_pulse >= 0.52)
+    {
+        ("funk_phonk", "Funk · Phonk Bounce", "FUNK BOUNCE")
     } else if vocal_focus < 0.56
-        && sub_bass < 0.40
+        && sub_bass < 0.30
+        && dynamics >= 0.43
+        && energy < 0.44
         && organic_mid >= 0.38
         && harmonic_ratio >= 0.52
         && stereo < 0.42
     {
         ("acoustic_solo", "Acoustic · Intimate Solo", "SOLO ACOUSTIC")
-    } else if vocal_focus < 0.56 && sub_bass < 0.42 && organic_mid >= 0.38 && stereo >= 0.42 {
+    } else if vocal_focus < 0.56
+        && sub_bass < 0.32
+        && dynamics >= 0.43
+        && energy < 0.46
+        && organic_mid >= 0.38
+        && stereo >= 0.42
+    {
         ("acoustic_instrumental", "Acoustic · Organic Stage", "ACOUSTIC")
     } else if energy >= 0.54 && density >= 0.48 {
         ("dense_drive", "Dense · Open Drive", "OPEN DRIVE")
@@ -176,6 +190,16 @@ fn apply_character_strategy(
             *sub_punch *= 0.40;
             eq[4] += 0.15;
             eq[9] = eq[9].min(1.45);
+        }
+        "funk_phonk" => {
+            eq[0] += 0.40;
+            eq[1] += 0.45;
+            eq[3] -= 0.40;
+            eq[7] -= 0.35;
+            eq[8] -= 0.25;
+            *sub_punch = (*sub_punch * 1.25).min(0.32);
+            *ambience = (*ambience * 0.60).max(0.06);
+            *width = (*width + 0.05).min(1.42);
         }
         "acoustic_solo" => {
             *sub_punch *= 0.30;
@@ -861,5 +885,91 @@ mod tests {
         let p_warm = compute_auto_dsp_profile(&warm_req, "headphones");
         let p_vivid = compute_auto_dsp_profile(&vivid_req, "headphones");
         assert!(p_vivid.eq_gains[9] > p_warm.eq_gains[9] + 1.4);
+    }
+
+    #[test]
+    fn classifies_funk_phonk_and_hot_pop_without_acoustic_false_positive() {
+        // Simulates UwU Funk - Lunak (compressed Brazilian Funk / Phonk, tight mono mix).
+        let mut funk_req = base_req(MirFeatures {
+            sub: 0.14,
+            bass: 0.16,
+            low_mid: 0.22,
+            vocal: 0.20,
+            presence: 0.12,
+            brilliance: 0.08,
+            air: 0.04,
+            spectral_tilt: -4.2,
+            crest_factor: 9.3,
+            transient_flux: 0.42,
+            vocal_mid_ratio: 0.55,
+            vocal_center_contrast: 0.02,
+            vocal_syllabic_mod: 0.18,
+            spectral_flatness: 0.22,
+            harmonic_ratio: 0.56,
+            tempo_pulse: 0.48,
+            stereo_width: 0.10,
+            sample_confidence: 0.94,
+        });
+        funk_req.loudness_db = Some(3.4);
+        let p_funk = compute_auto_dsp_profile(&funk_req, "speakers");
+        assert_eq!(p_funk.archetype, "funk_phonk");
+        assert_eq!(p_funk.short_label, "FUNK BOUNCE");
+        assert!(p_funk.sub_punch > 0.12, "sub_punch={}", p_funk.sub_punch);
+
+        // Simulates Carnival (hot compressed pop/electronic, narrow stereo).
+        let mut hot_pop_req = base_req(MirFeatures {
+            sub: 0.12,
+            bass: 0.14,
+            low_mid: 0.22,
+            vocal: 0.20,
+            presence: 0.16,
+            brilliance: 0.10,
+            air: 0.06,
+            spectral_tilt: -3.6,
+            crest_factor: 8.9,
+            transient_flux: 0.44,
+            vocal_mid_ratio: 0.45,
+            vocal_center_contrast: 0.01,
+            vocal_syllabic_mod: 0.14,
+            spectral_flatness: 0.18,
+            harmonic_ratio: 0.54,
+            tempo_pulse: 0.46,
+            stereo_width: 0.22,
+            sample_confidence: 0.95,
+        });
+        hot_pop_req.loudness_db = Some(5.3);
+        let p_pop = compute_auto_dsp_profile(&hot_pop_req, "speakers");
+        assert_ne!(p_pop.archetype, "acoustic_solo");
+        assert_ne!(p_pop.archetype, "acoustic_instrumental");
+        assert!(
+            matches!(p_pop.archetype.as_str(), "dense_drive" | "punchy_wide"),
+            "unexpected archetype: {}",
+            p_pop.archetype
+        );
+
+        // Hot compressed funk/phonk with Width ~33%, Dynamics ~41%, Energy ~47%, Bass ~32%.
+        let mut wide_funk_req = base_req(MirFeatures {
+            sub: 0.14,
+            bass: 0.16,
+            low_mid: 0.18,
+            vocal: 0.18,
+            presence: 0.12,
+            brilliance: 0.08,
+            air: 0.04,
+            spectral_tilt: -4.1,
+            crest_factor: 9.74, // dynamics ~0.41
+            transient_flux: 0.38, // energy ~0.47
+            vocal_mid_ratio: 0.50,
+            vocal_center_contrast: 0.01,
+            vocal_syllabic_mod: 0.16,
+            spectral_flatness: 0.20,
+            harmonic_ratio: 0.54,
+            tempo_pulse: 0.42,
+            stereo_width: 0.33,
+            sample_confidence: 0.86,
+        });
+        wide_funk_req.loudness_db = Some(5.2);
+        let p_wide_funk = compute_auto_dsp_profile(&wide_funk_req, "speakers");
+        assert_eq!(p_wide_funk.archetype, "funk_phonk");
     }
 }

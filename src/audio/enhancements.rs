@@ -118,6 +118,34 @@ impl EnhBiquad {
         );
     }
 
+    fn set_highshelf(&mut self, sr: f64, freq: f64, slope: f64, gain_db: f64) {
+        if gain_db.abs() < 0.01 {
+            self.b0 = 1.0;
+            self.b1 = 0.0;
+            self.b2 = 0.0;
+            self.a1 = 0.0;
+            self.a2 = 0.0;
+            return;
+        }
+        let f = clamp_f64(freq, 100.0, sr * 0.45);
+        let a = 10.0_f64.powf(clamp_f64(gain_db, -12.0, 12.0) / 40.0);
+        let w0 = 2.0 * PI * f / sr;
+        let cos_w = w0.cos();
+        let alpha = (w0.sin() * 0.5)
+            * ((a + 1.0 / a) * (1.0 / slope.max(0.2) - 1.0) + 2.0)
+                .max(0.01)
+                .sqrt();
+        let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
+        self.set_normalized(
+            a * ((a + 1.0) + (a - 1.0) * cos_w + two_sqrt_a_alpha),
+            -2.0 * a * ((a - 1.0) + (a + 1.0) * cos_w),
+            a * ((a + 1.0) + (a - 1.0) * cos_w - two_sqrt_a_alpha),
+            (a + 1.0) - (a - 1.0) * cos_w + two_sqrt_a_alpha,
+            2.0 * ((a - 1.0) - (a + 1.0) * cos_w),
+            (a + 1.0) - (a - 1.0) * cos_w - two_sqrt_a_alpha,
+        );
+    }
+
     #[inline]
     fn process(&mut self, input: f64) -> f64 {
         let x = sanitize_f64(input);
@@ -154,6 +182,11 @@ impl StereoEnhBiquad {
         self.r.set_peaking(sr, freq, q, gain_db);
     }
 
+    fn set_highshelf(&mut self, sr: f64, freq: f64, slope: f64, gain_db: f64) {
+        self.l.set_highshelf(sr, freq, slope, gain_db);
+        self.r.set_highshelf(sr, freq, slope, gain_db);
+    }
+
     #[inline]
     fn process(&mut self, l: f64, r: f64) -> (f64, f64) {
         (self.l.process(l), self.r.process(r))
@@ -175,9 +208,9 @@ impl VirtualBassEngine {
         let mut lpf_sub = EnhBiquad::identity();
         lpf_sub.set_lowpass(sr, 95.0, 0.707);
         let mut hpf_harm = EnhBiquad::identity();
-        hpf_harm.set_highpass(sr, 75.0, 0.707);
+        hpf_harm.set_highpass(sr, 82.0, 0.707);
         let mut lpf_harm = EnhBiquad::identity();
-        lpf_harm.set_lowpass(sr, 220.0, 0.707);
+        lpf_harm.set_lowpass(sr, 210.0, 0.707);
         Self {
             lpf_sub,
             hpf_harm,
@@ -209,17 +242,19 @@ impl VirtualBassEngine {
         if blend <= 1e-4 || env < 1e-4 {
             return 0.0;
         }
-        // Smooth even (2f) + odd (3f) missing-fundamental synthesis, DC-free after HPF 75 Hz.
-        let shaped = 0.65 * (sub.abs() - env * 0.5) + 0.35 * (2.2 * sub).tanh() * env.clamp(0.08, 1.0);
+        // Smooth polynomial 2f + 3f missing-fundamental synthesis, DC-free after 82 Hz HPF.
+        let h2 = (sub * sub) / (env + 0.04) - 0.5 * env;
+        let h3 = (1.6 * sub).tanh() - 1.25 * sub;
+        let shaped = 0.62 * h2 + 0.38 * h3;
         let harm = self.lpf_harm.process(self.hpf_harm.process(shaped));
-        // Gentle cap keeps harmonics rich without clouding mids or overloading small drivers.
-        let g = blend.clamp(0.0, 0.28);
+        // Gentle cap keeps harmonics rounder and punchier without upper-bass buzz.
+        let g = blend.clamp(0.0, 0.34);
         sanitize_f64(harm * g)
     }
 }
 
-/// Level-independent 3-band real-time mastering Dynamic EQ:
-/// 240 Hz mud control, 2.6 kHz vocal clarity lift, 7.4 kHz sibilance/glare tamer.
+/// Level-independent 3-band real-time mastering Dynamic EQ + subtle air-sheen shelf:
+/// 235 Hz mud control, centered 2.6 kHz vocal clarity lift, 7.2 kHz sibilance/glare tamer.
 struct DynamicEq3Band {
     sample_rate: f64,
     det_mud: EnhBiquad,
@@ -228,7 +263,9 @@ struct DynamicEq3Band {
     eq_mud: StereoEnhBiquad,
     eq_vocal: StereoEnhBiquad,
     eq_sib: StereoEnhBiquad,
+    eq_air: StereoEnhBiquad,
     env_ref_sq: f64,
+    env_side_sq: f64,
     env_mud_sq: f64,
     env_vocal_sq: f64,
     env_sib_sq: f64,
@@ -236,20 +273,23 @@ struct DynamicEq3Band {
     ref_rel: f64,
     band_att: f64,
     band_rel: f64,
+    sib_att: f64,
+    sib_rel: f64,
     mud_db: f64,
     vocal_db: f64,
     sib_db: f64,
+    air_db: f64,
     update_countdown: usize,
 }
 
 impl DynamicEq3Band {
     fn new(sr: f64) -> Self {
         let mut det_mud = EnhBiquad::identity();
-        det_mud.set_bandpass(sr, 240.0, 1.1);
+        det_mud.set_bandpass(sr, 235.0, 1.2);
         let mut det_vocal = EnhBiquad::identity();
         det_vocal.set_bandpass(sr, 2600.0, 1.0);
         let mut det_sib = EnhBiquad::identity();
-        det_sib.set_bandpass(sr, 7400.0, 1.4);
+        det_sib.set_bandpass(sr, 7200.0, 1.5);
 
         Self {
             sample_rate: sr,
@@ -259,7 +299,9 @@ impl DynamicEq3Band {
             eq_mud: StereoEnhBiquad::identity(),
             eq_vocal: StereoEnhBiquad::identity(),
             eq_sib: StereoEnhBiquad::identity(),
+            eq_air: StereoEnhBiquad::identity(),
             env_ref_sq: 0.0,
+            env_side_sq: 0.0,
             env_mud_sq: 0.0,
             env_vocal_sq: 0.0,
             env_sib_sq: 0.0,
@@ -267,9 +309,12 @@ impl DynamicEq3Band {
             ref_rel: 1.0 - (-1.0 / (sr * 0.180).max(1.0)).exp(),
             band_att: 1.0 - (-1.0 / (sr * 0.010).max(1.0)).exp(),
             band_rel: 1.0 - (-1.0 / (sr * 0.110).max(1.0)).exp(),
+            sib_att: 1.0 - (-1.0 / (sr * 0.006).max(1.0)).exp(),
+            sib_rel: 1.0 - (-1.0 / (sr * 0.090).max(1.0)).exp(),
             mud_db: 0.0,
             vocal_db: 0.0,
             sib_db: 0.0,
+            air_db: 0.0,
             update_countdown: 0,
         }
     }
@@ -281,13 +326,16 @@ impl DynamicEq3Band {
         self.eq_mud.reset();
         self.eq_vocal.reset();
         self.eq_sib.reset();
+        self.eq_air.reset();
         self.env_ref_sq = 0.0;
+        self.env_side_sq = 0.0;
         self.env_mud_sq = 0.0;
         self.env_vocal_sq = 0.0;
         self.env_sib_sq = 0.0;
         self.mud_db = 0.0;
         self.vocal_db = 0.0;
         self.sib_db = 0.0;
+        self.air_db = 0.0;
         self.update_countdown = 0;
     }
 
@@ -298,15 +346,25 @@ impl DynamicEq3Band {
     }
 
     #[inline]
-    fn process(&mut self, l: f64, r: f64, mud_amt: f64, vocal_amt: f64, sib_amt: f64) -> (f64, f64) {
+    fn process(
+        &mut self,
+        l: f64,
+        r: f64,
+        mud_amt: f64,
+        vocal_amt: f64,
+        sib_amt: f64,
+        air_amt: f64,
+    ) -> (f64, f64) {
         let mono = 0.5 * (l + r);
+        let side = 0.5 * (l - r);
         Self::track_env(&mut self.env_ref_sq, mono * mono, self.ref_att, self.ref_rel);
+        Self::track_env(&mut self.env_side_sq, side * side, self.ref_att, self.ref_rel);
         let d_mud = self.det_mud.process(mono);
         let d_voc = self.det_vocal.process(mono);
         let d_sib = self.det_sib.process(mono);
         Self::track_env(&mut self.env_mud_sq, d_mud * d_mud, self.band_att, self.band_rel);
         Self::track_env(&mut self.env_vocal_sq, d_voc * d_voc, self.band_att, self.band_rel);
-        Self::track_env(&mut self.env_sib_sq, d_sib * d_sib, self.band_att, self.band_rel);
+        Self::track_env(&mut self.env_sib_sq, d_sib * d_sib, self.sib_att, self.sib_rel);
 
         if self.update_countdown == 0 {
             self.update_countdown = 16;
@@ -316,46 +374,59 @@ impl DynamicEq3Band {
                 let mud_rel = rel_db(self.env_mud_sq);
                 let voc_rel = rel_db(self.env_vocal_sq);
                 let sib_rel = rel_db(self.env_sib_sq);
+                let center_ratio = self.env_ref_sq / (self.env_ref_sq + self.env_side_sq + 1e-12);
 
-                let mud_tgt = if mud_rel > -5.5 {
-                    -clamp_f64((mud_rel + 5.5) * 0.48, 0.0, 2.8) * mud_amt
+                let mud_tgt = if mud_rel > -4.8 {
+                    -clamp_f64((mud_rel + 4.8) * 0.50, 0.0, 3.0) * mud_amt
                 } else {
                     0.0
                 };
-                let voc_tgt = if voc_rel < -5.5 {
-                    let depth = clamp_f64((-5.5 - voc_rel) / 6.0, 0.0, 1.0);
-                    1.8 * depth * vocal_amt
+                // Gate vocal lift on centered mid dominance & realistic presence energy
+                // so instrumental/wide sections never show phantom +1.0 dB vocal boosts.
+                let voc_tgt = if center_ratio >= 0.62 && voc_rel > -15.5 && voc_rel < -6.2 {
+                    let center_gate = clamp_f64((center_ratio - 0.55) / 0.30, 0.0, 1.0);
+                    let depth = clamp_f64((-6.2 - voc_rel) / 6.0, 0.0, 1.0);
+                    1.65 * depth * center_gate * vocal_amt
                 } else {
                     0.0
                 };
-                let sib_tgt = if sib_rel > -11.0 {
-                    -clamp_f64((sib_rel + 11.0) * 0.42, 0.0, 3.2) * sib_amt
+                let sib_tgt = if sib_rel > -10.2 {
+                    -clamp_f64((sib_rel + 10.2) * 0.46, 0.0, 3.4) * sib_amt
+                } else {
+                    0.0
+                };
+                let air_tgt = if self.sib_db > -0.3 && air_amt > 0.01 {
+                    clamp_f64(1.1 * air_amt, 0.0, 1.1)
                 } else {
                     0.0
                 };
 
                 self.mud_db += (mud_tgt - self.mud_db) * 0.22;
                 self.vocal_db += (voc_tgt - self.vocal_db) * 0.14;
-                self.sib_db += (sib_tgt - self.sib_db) * 0.30;
+                self.sib_db += (sib_tgt - self.sib_db) * 0.34;
+                self.air_db += (air_tgt - self.air_db) * 0.12;
             } else {
                 self.mud_db *= 0.90;
                 self.vocal_db *= 0.90;
                 self.sib_db *= 0.90;
+                self.air_db *= 0.90;
             }
-            self.eq_mud.set_peaking(self.sample_rate, 240.0, 1.1, self.mud_db);
+            self.eq_mud.set_peaking(self.sample_rate, 235.0, 1.2, self.mud_db);
             self.eq_vocal.set_peaking(self.sample_rate, 2600.0, 1.0, self.vocal_db);
-            self.eq_sib.set_peaking(self.sample_rate, 7400.0, 1.4, self.sib_db);
+            self.eq_sib.set_peaking(self.sample_rate, 7200.0, 1.5, self.sib_db);
+            self.eq_air.set_highshelf(self.sample_rate, 10_500.0, 0.707, self.air_db);
         } else {
             self.update_countdown -= 1;
         }
 
         let (mut yl, mut yr) = self.eq_mud.process(l, r);
         (yl, yr) = self.eq_vocal.process(yl, yr);
-        self.eq_sib.process(yl, yr)
+        (yl, yr) = self.eq_sib.process(yl, yr);
+        self.eq_air.process(yl, yr)
     }
 }
 
-/// Stage 2 Built-in Audio Enhancements 2.0: Virtual Bass + 3-Band Mastering Dynamic EQ.
+/// Stage 2 Built-in Audio Enhancements 2.1: Smooth Virtual Bass + 3-Band Mastering Dynamic EQ.
 pub struct AudioEnhancementsEngine {
     virtual_bass: VirtualBassEngine,
     dyn_eq: DynamicEq3Band,
@@ -368,6 +439,8 @@ pub struct AudioEnhancementsEngine {
     voc_amt_target: f64,
     sib_amt_current: f64,
     sib_amt_target: f64,
+    air_amt_current: f64,
+    air_amt_target: f64,
     smooth_coeff: f64,
     is_off: bool,
 }
@@ -387,6 +460,8 @@ impl AudioEnhancementsEngine {
             voc_amt_target: 0.0,
             sib_amt_current: 0.0,
             sib_amt_target: 0.0,
+            air_amt_current: 0.0,
+            air_amt_target: 0.0,
             smooth_coeff: 1.0 - (-1.0 / (sr * 0.045).max(1.0)).exp(),
             is_off: true,
         }
@@ -418,29 +493,31 @@ impl AudioEnhancementsEngine {
             self.mud_amt_target = 0.0;
             self.voc_amt_target = 0.0;
             self.sib_amt_target = 0.0;
+            self.air_amt_target = 0.0;
             self.is_off = true;
             return;
         }
         self.is_off = false;
-        let (label, vb_base, mud_b, voc_b, sib_b) = match norm.as_str() {
-            "bass_rich" => ("bass_rich", 0.24, 0.90, 0.45, 0.65),
-            "vocal_clarity" => ("vocal_clarity", 0.06, 1.0, 1.0, 0.95),
-            "studio_master" => ("studio_master", 0.14, 0.85, 0.75, 0.85),
+        let (label, vb_base, mud_b, voc_b, sib_b, air_b) = match norm.as_str() {
+            "bass_rich" => ("bass_rich", 0.26, 0.92, 0.45, 0.65, 0.35),
+            "vocal_clarity" => ("vocal_clarity", 0.05, 1.05, 1.0, 1.0, 0.50),
+            "studio_master" => ("studio_master", 0.15, 0.88, 0.72, 0.88, 1.0),
             _ => {
                 let sub = clamp_f64(sub_hint, 0.0, 1.0);
                 let voc = clamp_f64(vocal_hint, 0.0, 1.0);
-                let vb = 0.11 + (0.55 - sub).max(0.0) * 0.16;
-                let mud = 0.78 + (1.0 - voc) * 0.18;
-                let vocal = 0.55 + (1.0 - voc) * 0.40;
-                let sib = 0.82;
-                ("auto", vb, mud, vocal, sib)
+                let vb = 0.12 + (0.55 - sub).max(0.0) * 0.18;
+                let mud = 0.80 + (1.0 - voc) * 0.18;
+                let vocal = 0.58 + (1.0 - voc) * 0.36;
+                let sib = 0.86;
+                ("auto", vb, mud, vocal, sib, 0.75)
             }
         };
         self.active_label = label.to_string();
-        self.vb_target = clamp_f64(vb_base * hw_vb_scale * s, 0.0, 0.28);
-        self.mud_amt_target = clamp_f64(mud_b * s, 0.0, 1.1);
+        self.vb_target = clamp_f64(vb_base * hw_vb_scale * s, 0.0, 0.34);
+        self.mud_amt_target = clamp_f64(mud_b * s, 0.0, 1.15);
         self.voc_amt_target = clamp_f64(voc_b * s, 0.0, 1.1);
         self.sib_amt_target = clamp_f64(sib_b * s, 0.0, 1.1);
+        self.air_amt_target = clamp_f64(air_b * s, 0.0, 1.0);
     }
 
     #[inline]
@@ -450,15 +527,18 @@ impl AudioEnhancementsEngine {
         self.mud_amt_current += (self.mud_amt_target - self.mud_amt_current) * c;
         self.voc_amt_current += (self.voc_amt_target - self.voc_amt_current) * c;
         self.sib_amt_current += (self.sib_amt_target - self.sib_amt_current) * c;
+        self.air_amt_current += (self.air_amt_target - self.air_amt_current) * c;
 
         if self.is_off
             && self.vb_current < 1e-5
             && self.mud_amt_current < 1e-4
             && self.voc_amt_current < 1e-4
             && self.sib_amt_current < 1e-4
+            && self.air_amt_current < 1e-4
             && self.dyn_eq.mud_db.abs() < 0.01
             && self.dyn_eq.vocal_db.abs() < 0.01
             && self.dyn_eq.sib_db.abs() < 0.01
+            && self.dyn_eq.air_db.abs() < 0.01
         {
             return (l, r);
         }
@@ -469,6 +549,7 @@ impl AudioEnhancementsEngine {
             self.mud_amt_current,
             self.voc_amt_current,
             self.sib_amt_current,
+            self.air_amt_current,
         );
         if self.vb_current > 1e-4 {
             let harm = self.virtual_bass.process_mono(0.5 * (l + r), self.vb_current);
@@ -558,5 +639,19 @@ mod tests {
         let (label, _mud, _voc, sib_db) = active.telemetry();
         assert_eq!(label, "vocal_clarity");
         assert!(sib_db < -0.5, "expected sibilance cut < -0.5 dB, got {sib_db}");
+
+        // Wide anti-phase upper-mid signal must NOT trigger a phantom vocal boost.
+        let mut wide = AudioEnhancementsEngine::new(sr as u32);
+        wide.configure("auto", 1.0, "speakers", 0.3, 0.2);
+        for i in 0..16_000 {
+            let s = (2.0 * PI * 1200.0 * i as f64 / sr).sin() * 0.4;
+            let (yl, yr) = wide.process(s, -s);
+            assert!(yl.is_finite() && yr.is_finite());
+        }
+        let (_lbl, _m, wide_voc_db, _s) = wide.telemetry();
+        assert!(
+            wide_voc_db.abs() < 0.05,
+            "expected no vocal boost on wide anti-phase non-vocal signal, got {wide_voc_db}"
+        );
     }
 }

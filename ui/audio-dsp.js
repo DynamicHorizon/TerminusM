@@ -584,6 +584,7 @@ export class TerminusAudioDSP {
     this.solveInFlight = false;
     this.trackSeq = 0;
     this.onAutoProfileUpdate = null;
+    this.onNativeSync = null;
 
     // Reusable typed buffers for zero-GC MIR ticks
     this.mirMagL = new Float32Array(1024);
@@ -692,6 +693,7 @@ export class TerminusAudioDSP {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(this.getNativeDspPayload()),
       }).catch(() => {});
+      this.onNativeSync?.();
     };
     if (immediate) {
       push();

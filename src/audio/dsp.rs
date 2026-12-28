@@ -1242,6 +1242,14 @@ fn blend_auto_profile(prev: &AutoDspProfile, next: &AutoDspProfile, alpha: f64) 
     out
 }
 
+#[derive(Clone, Copy)]
+enum AutoResolveMode {
+    Snap,
+    InitialRefine(f64),
+    SectionShift,
+    MacroGlide,
+}
+
 /// Complete 10-stage Pure-Rust `f64` Audiophile DSP engine with Pre-EQ MIR & 64-band FFT.
 pub struct RustAudioDsp {
     sample_rate: f64,
@@ -1272,6 +1280,9 @@ pub struct RustAudioDsp {
     crossfeed: SmoothedParam,
     ambience: SmoothedParam,
     pre_delay_ms: SmoothedParam,
+    spatial_blend: SmoothedParam,
+    enh_blend: SmoothedParam,
+    autoeq_wet: SmoothedParam,
     input_trim_lin: SmoothedParam,
     loudness_lin: SmoothedParam,
     preamp_lin: SmoothedParam,
@@ -1365,6 +1376,9 @@ impl RustAudioDsp {
             crossfeed: SmoothedParam::new(config.crossfeed, sr, 0.03),
             ambience: SmoothedParam::new(config.ambience, sr, 0.03),
             pre_delay_ms: SmoothedParam::new(16.0, sr, 0.03),
+            spatial_blend: SmoothedParam::new(0.0, sr, 0.045),
+            enh_blend: SmoothedParam::new(0.0, sr, 0.045),
+            autoeq_wet: SmoothedParam::new(0.0, sr, 0.035),
             input_trim_lin: SmoothedParam::new(1.0, sr, 0.03),
             loudness_lin: SmoothedParam::new(1.0, sr, 0.65),
             preamp_lin: SmoothedParam::new(1.0, sr, 0.025),
@@ -1439,7 +1453,7 @@ impl RustAudioDsp {
         }
         self.detected_form_factor = form_factor.to_string();
         if self.config.spatial_mode == "auto" && self.config.output_mode == "auto" {
-            self.resolve_auto_profile(false, false, false);
+            self.resolve_auto_profile(AutoResolveMode::Snap, false);
         }
     }
 
@@ -1536,7 +1550,7 @@ impl RustAudioDsp {
         }
         self.loudness_db = Some(loudness_db);
         if self.config.spatial_mode == "auto" && self.last_mir_features.is_some() {
-            self.resolve_auto_profile(false, false, false);
+            self.resolve_auto_profile(AutoResolveMode::Snap, false);
         } else {
             self.apply_targets(false, 0.65);
         }
@@ -1565,7 +1579,7 @@ impl RustAudioDsp {
         if mode_changed {
             self.pending_archetype = None;
             if self.config.spatial_mode == "auto" {
-                self.resolve_auto_profile(false, true, false);
+                self.resolve_auto_profile(AutoResolveMode::Snap, true);
             }
         }
         self.apply_targets(false, 0.03);
@@ -1579,17 +1593,21 @@ impl RustAudioDsp {
         self.config.autoeq_enabled
             && !self.config.bypassed
             && self.config.spatial_mode != "direct"
-            && self.autoeq_count > 0
+            && !self.config.autoeq_bands.is_empty()
     }
 
-    fn refresh_autoeq_filters(&mut self) {
-        if !self.config.autoeq_enabled
-            || self.config.bypassed
-            || self.config.spatial_mode == "direct"
-            || self.config.autoeq_bands.is_empty()
-        {
-            self.autoeq_count = 0;
-            self.autoeq_preamp_lin.set_target(1.0, self.sample_rate, 0.025);
+    fn refresh_autoeq_filters(&mut self, immediate: bool) {
+        let want_autoeq = self.config.autoeq_enabled
+            && !self.config.bypassed
+            && self.config.spatial_mode != "direct"
+            && !self.config.autoeq_bands.is_empty();
+        let tau = if immediate { 0.0005 } else { 0.035 };
+        if !want_autoeq {
+            if immediate || self.autoeq_wet.current <= 1e-4 {
+                self.autoeq_count = 0;
+            }
+            self.autoeq_wet.set_target(0.0, self.sample_rate, tau);
+            self.autoeq_preamp_lin.set_target(1.0, self.sample_rate, tau);
             return;
         }
         let n = self.config.autoeq_bands.len().min(10);
@@ -1602,7 +1620,8 @@ impl RustAudioDsp {
         self.autoeq_count = n;
         let pre = clamp_f64(self.config.autoeq_preamp_db, -15.0, 0.0);
         self.autoeq_preamp_lin
-            .set_target(db_to_lin(pre), self.sample_rate, 0.025);
+            .set_target(db_to_lin(pre), self.sample_rate, tau);
+        self.autoeq_wet.set_target(1.0, self.sample_rate, tau);
     }
 
     pub fn set_master_volume(&mut self, volume: f64, muted: bool) {
@@ -1691,12 +1710,18 @@ impl RustAudioDsp {
             .set_target(2.1 * curve, self.sample_rate, tau);
     }
 
-    fn resolve_auto_profile(
-        &mut self,
-        macro_glide: bool,
-        allow_default_features: bool,
-        is_section_shift: bool,
-    ) {
+    fn sync_profile_loudness_notes(&mut self, applied_lufs_db: f64) {
+        if let Some(ref mut p) = self.active_auto_profile {
+            p.loudness_gain_db = applied_lufs_db;
+            p.notes.retain(|n| !n.starts_with("Loudness match:"));
+            if applied_lufs_db.abs() >= 0.4 {
+                p.notes
+                    .push(format!("Loudness match: {:+.1} dB", applied_lufs_db));
+            }
+        }
+    }
+
+    fn resolve_auto_profile(&mut self, mode: AutoResolveMode, allow_default_features: bool) {
         if self.config.spatial_mode != "auto" {
             return;
         }
@@ -1736,55 +1761,68 @@ impl RustAudioDsp {
             artist_name: self.artist_name.clone(),
         };
         let solved = compute_auto_dsp_profile(&req, &self.detected_form_factor);
-        let next = if macro_glide {
-            if let Some(ref prev) = self.active_auto_profile {
-                let alpha = if is_section_shift { 0.55 } else { 0.35 };
-                let mut blended = blend_auto_profile(prev, &solved, alpha);
-                if solved.archetype != prev.archetype && !is_section_shift {
-                    let count = match &self.pending_archetype {
-                        Some((id, c)) if id == &solved.archetype => c.saturating_add(1),
-                        _ => 1,
-                    };
-                    if count >= 2 {
-                        self.pending_archetype = None;
-                    } else {
-                        self.pending_archetype = Some((solved.archetype.clone(), count));
-                        blended.archetype = prev.archetype.clone();
-                        blended.label = prev.label.clone();
-                        blended.short_label = prev.short_label.clone();
-                        if let Some(first_note) = blended.notes.first_mut() {
-                            if first_note.starts_with("Character: ") {
-                                *first_note = format!("Character: {}", prev.label);
-                            }
-                        }
-                    }
-                } else {
-                    self.pending_archetype = None;
-                }
-                blended
-            } else {
+        let next = match mode {
+            AutoResolveMode::Snap => {
                 self.pending_archetype = None;
                 solved
             }
-        } else {
-            self.pending_archetype = None;
-            solved
+            AutoResolveMode::InitialRefine(alpha) => {
+                self.pending_archetype = None;
+                match &self.active_auto_profile {
+                    Some(prev) => blend_auto_profile(prev, &solved, alpha),
+                    None => solved,
+                }
+            }
+            AutoResolveMode::SectionShift => {
+                self.pending_archetype = None;
+                match &self.active_auto_profile {
+                    Some(prev) => blend_auto_profile(prev, &solved, 0.55),
+                    None => solved,
+                }
+            }
+            AutoResolveMode::MacroGlide => {
+                if let Some(ref prev) = self.active_auto_profile {
+                    let mut blended = blend_auto_profile(prev, &solved, 0.35);
+                    if solved.archetype != prev.archetype {
+                        let count = match &self.pending_archetype {
+                            Some((id, c)) if id == &solved.archetype => c.saturating_add(1),
+                            _ => 1,
+                        };
+                        if count >= 2 {
+                            self.pending_archetype = None;
+                        } else {
+                            self.pending_archetype = Some((solved.archetype.clone(), count));
+                            blended.archetype = prev.archetype.clone();
+                            blended.label = prev.label.clone();
+                            blended.short_label = prev.short_label.clone();
+                            if let Some(first_note) = blended.notes.first_mut() {
+                                if first_note.starts_with("Character: ") {
+                                    *first_note = format!("Character: {}", prev.label);
+                                }
+                            }
+                        }
+                    } else {
+                        self.pending_archetype = None;
+                    }
+                    blended
+                } else {
+                    self.pending_archetype = None;
+                    solved
+                }
+            }
         };
         self.active_auto_profile = Some(next);
         if self.prescan_source.is_none() {
             self.prescan_source = Some("live".to_string());
         }
-        let morph_tau = if is_section_shift {
-            1.35
-        } else if macro_glide {
-            1.6
-        } else {
-            0.90
-        };
-        if macro_glide {
-            self.apply_targets_slewed(morph_tau, is_section_shift);
-        } else {
-            self.apply_targets(false, morph_tau);
+        match mode {
+            AutoResolveMode::Snap => self.apply_targets(false, 0.90),
+            AutoResolveMode::InitialRefine(alpha) => {
+                let morph_tau = if alpha >= 0.5 { 1.15 } else { 1.25 };
+                self.apply_targets_slewed(morph_tau, true);
+            }
+            AutoResolveMode::SectionShift => self.apply_targets_slewed(1.35, true),
+            AutoResolveMode::MacroGlide => self.apply_targets_slewed(1.6, false),
         }
     }
 
@@ -1809,7 +1847,7 @@ impl RustAudioDsp {
         let is_auto = self.config.spatial_mode == "auto";
         let is_direct = self.config.spatial_mode == "direct";
         let is_reference = self.config.dsp_engine_style == "reference";
-        self.refresh_autoeq_filters();
+        self.refresh_autoeq_filters(immediate);
 
         self.last_auto_headroom_db = self.compute_auto_headroom_db();
         self.input_trim_lin
@@ -1927,6 +1965,7 @@ impl RustAudioDsp {
                 .set_target(clamp_f64(sub_hpf, 18.0, 120.0), sr, tau);
         }
 
+        let eq_comp_db = auto_p.map(|p| p.eq_compensation_db).unwrap_or(0.0);
         let lufs_db = if self.config.normalize_loudness {
             if let Some(measured) = self.measured_lufs {
                 clamp_f64((-14.0 - measured) * 0.85, -6.0, 3.0)
@@ -1940,7 +1979,9 @@ impl RustAudioDsp {
         } else {
             0.0
         };
-        let eq_comp_db = auto_p.map(|p| p.eq_compensation_db).unwrap_or(0.0);
+        if is_auto {
+            self.sync_profile_loudness_notes(lufs_db);
+        }
         let loud_tau = if slewed { tau.max(1.4) } else { tau.max(0.65) };
         self.loudness_lin
             .set_target(db_to_lin(lufs_db + eq_comp_db), sr, loud_tau);
@@ -1971,9 +2012,12 @@ impl RustAudioDsp {
             "small_speakers" => "small_speakers",
             _ => "speakers",
         };
+        let blend_tau = if immediate { 0.0005 } else { 0.045 };
         if bypassed || is_direct {
             self.enhancements.configure("off", 0.0, resolved_out, 0.5, 0.5);
             self.spatial3d.configure("off", 0.0, resolved_out);
+            self.enh_blend.set_target(0.0, sr, blend_tau);
+            self.spatial_blend.set_target(0.0, sr, blend_tau);
         } else {
             let (sub_hint, voc_hint) = match &self.active_auto_profile {
                 Some(p) => (p.signature.bass, p.signature.vocal),
@@ -1989,6 +2033,12 @@ impl RustAudioDsp {
             } else {
                 self.config.spatial_engine.as_str()
             };
+            let enh_active = enh_mode != "off" && self.config.enhancement_strength > 0.001;
+            let spatial_active = sp_mode != "off" && self.config.spatial_depth > 0.001;
+            self.enh_blend
+                .set_target(if enh_active { 1.0 } else { 0.0 }, sr, blend_tau);
+            self.spatial_blend
+                .set_target(if spatial_active { 1.0 } else { 0.0 }, sr, blend_tau);
             self.enhancements.configure(
                 enh_mode,
                 if is_reference {
@@ -2054,12 +2104,31 @@ impl RustAudioDsp {
                     let primary = frame_num == 24;
                     let refine = frame_num == 56;
                     let macro_step = frame_num > 56 && (frame_num - 56) % 70 == 0;
-                    if early || primary || refine {
-                        self.resolve_auto_profile(false, false, false);
+                    if early {
+                        let mode = if self.active_auto_profile.is_some() {
+                            AutoResolveMode::InitialRefine(0.35)
+                        } else {
+                            AutoResolveMode::Snap
+                        };
+                        self.resolve_auto_profile(mode, false);
+                    } else if primary {
+                        let mode = if self.active_auto_profile.is_some() {
+                            AutoResolveMode::InitialRefine(0.55)
+                        } else {
+                            AutoResolveMode::Snap
+                        };
+                        self.resolve_auto_profile(mode, false);
+                    } else if refine {
+                        let mode = if self.active_auto_profile.is_some() {
+                            AutoResolveMode::InitialRefine(0.45)
+                        } else {
+                            AutoResolveMode::Snap
+                        };
+                        self.resolve_auto_profile(mode, false);
                     } else if section_shift {
-                        self.resolve_auto_profile(true, false, true);
+                        self.resolve_auto_profile(AutoResolveMode::SectionShift, false);
                     } else if macro_step {
-                        self.resolve_auto_profile(true, false, false);
+                        self.resolve_auto_profile(AutoResolveMode::MacroGlide, false);
                     }
                 }
             }
@@ -2081,16 +2150,20 @@ impl RustAudioDsp {
             self.iso_low_db.next();
             self.iso_high_db.next();
             self.side_air_db.next();
+            let sp_b = self.spatial_blend.next();
+            let enh_b = self.enh_blend.next();
+            let aeq_pre = self.autoeq_preamp_lin.next();
+            let aeq_w = self.autoeq_wet.next();
             for p in &mut self.eq_params {
                 p.next();
             }
 
-            // Periodically refresh biquad coefficients when morphing (every 32 frames)
+            // Periodically refresh biquad coefficients when morphing (every 16 frames)
             if self.coeff_countdown == 0 {
                 if self.filters_settling() {
                     self.refresh_filter_coeffs();
                 }
-                self.coeff_countdown = 32;
+                self.coeff_countdown = 16;
             } else {
                 self.coeff_countdown -= 1;
             }
@@ -2100,14 +2173,16 @@ impl RustAudioDsp {
                 .sub_protect_hpf
                 .process(raw_l * input_trim, raw_r * input_trim);
 
-            // 2b. Headphone AutoEQ Parametric Filter Bank + Preamp
-            let aeq_pre = self.autoeq_preamp_lin.next();
-            if self.autoeq_count > 0 {
-                l *= aeq_pre;
-                r *= aeq_pre;
+            // 2b. Headphone AutoEQ Parametric Filter Bank + Preamp (click-free wet/dry crossfade)
+            if self.autoeq_count > 0 && aeq_w > 1e-5 {
+                let (mut wl, mut wr) = (l * aeq_pre, r * aeq_pre);
                 for i in 0..self.autoeq_count {
-                    (l, r) = self.autoeq_filters[i].process(l, r);
+                    (wl, wr) = self.autoeq_filters[i].process(wl, wr);
                 }
+                l = l * (1.0 - aeq_w) + wl * aeq_w;
+                r = r * (1.0 - aeq_w) + wr * aeq_w;
+            } else if aeq_w <= 1e-5 && self.autoeq_wet.target <= 1e-5 {
+                self.autoeq_count = 0;
             }
 
             // 3. 10-band Parametric EQ
@@ -2123,15 +2198,7 @@ impl RustAudioDsp {
             (l, r) = self.enhancements.process(l, r);
 
             // 5. Phase-coherent Mid/Side Soundstage Matrix (side > 130 Hz + 3.5 kHz air shelf)
-            let spatial_on = !bypassed
-                && self.config.spatial_mode != "direct"
-                && self.config.spatial_engine != "off"
-                && self.config.spatial_depth > 0.001;
-            let eff_width = if spatial_on {
-                1.0 + (width - 1.0) * 0.35
-            } else {
-                width
-            };
+            let eff_width = 1.0 + (width - 1.0) * (1.0 - 0.65 * sp_b);
             let mid = 0.5 * (l + r);
             let side_raw = 0.5 * (l - r);
             let side_hp = self.side_bass_hpf.process(side_raw);
@@ -2139,12 +2206,8 @@ impl RustAudioDsp {
             let mut stage_l = mid + side_shaped;
             let mut stage_r = mid - side_shaped;
 
-            // 6. Parallel Sub-Harmonic Exciter (scaled gently when Virtual Bass is active)
-            let enh_on = !bypassed
-                && self.config.spatial_mode != "direct"
-                && self.config.enhancement_mode != "off"
-                && self.config.enhancement_strength > 0.001;
-            let legacy_sub = if enh_on { sub_punch * 0.35 } else { sub_punch };
+            // 6. Parallel Sub-Harmonic Exciter (crossfaded gently when Virtual Bass is active)
+            let legacy_sub = sub_punch * (1.0 - 0.65 * enh_b);
             if legacy_sub > 0.001 {
                 let (sl, sr) = self.sub_exc_lpf.process(l, r);
                 let sat = |x: f64| ((1.5 * x + 0.14 * x * x).tanh() / self.sub_shaper_norm) * 0.9;
@@ -2163,8 +2226,8 @@ impl RustAudioDsp {
                 stage_r += (1.25 * hr).tanh() * 0.78 * g;
             }
 
-            // 8. Legacy Bauer Crossfeed & BinauralRoom attenuate automatically when Spatial 3D is active
-            let eff_cf = if spatial_on { crossfeed * 0.12 } else { crossfeed };
+            // 8. Legacy Bauer Crossfeed & BinauralRoom crossfade down smoothly when Spatial 3D runs
+            let eff_cf = crossfeed * (1.0 - 0.88 * sp_b);
             let direct_cf = 1.0 - eff_cf * 0.30;
             let cross_cf = eff_cf * 0.42;
             let cfl = self
@@ -2177,7 +2240,7 @@ impl RustAudioDsp {
             let cf_r = stage_r * direct_cf + cfl * cross_cf;
 
             // 9. Legacy Early Reflections (avoid double-reverb when Spatial 3D engine runs)
-            let eff_amb = if spatial_on { ambience * 0.15 } else { ambience };
+            let eff_amb = ambience * (1.0 - 0.85 * sp_b);
             let (wet_l, wet_r) = self.room.process(cf_l, cf_r, pre_delay_ms);
             let dry_g = 1.0 - eff_amb * 0.24;
             let wet_g = eff_amb * 0.50;
@@ -2529,5 +2592,98 @@ mod tests {
         let mut buf = sine_stereo(1000.0, 48_000.0, 1024, 0.45);
         dsp.process_interleaved(&mut buf);
         assert!(buf.iter().all(|s| s.is_finite()));
+    }
+
+    #[test]
+    fn smooth_blends_prevent_toggle_step_discontinuity() {
+        use crate::models::AutoEqBand;
+        let mut dsp = RustAudioDsp::new(48_000, "headphones");
+        let mut cfg = EngineDspConfig {
+            autoeq_enabled: true,
+            autoeq_preamp_db: -3.5,
+            autoeq_bands: vec![AutoEqBand {
+                freq: 250.0,
+                gain_db: -4.0,
+                q: 1.4,
+            }],
+            enhancement_mode: "auto".to_string(),
+            enhancement_strength: 0.75,
+            spatial_engine: "auto".to_string(),
+            spatial_depth: 0.7,
+            ..Default::default()
+        };
+        dsp.set_config(cfg.clone());
+        let mut warm = sine_stereo(440.0, 48_000.0, 4096, 0.45);
+        dsp.process_interleaved(&mut warm);
+        let prev_l = warm[warm.len() - 2];
+
+        // Toggle Spatial, Enhancements, and AutoEQ off simultaneously mid-tone.
+        cfg.autoeq_enabled = false;
+        cfg.enhancement_mode = "off".to_string();
+        cfg.spatial_engine = "off".to_string();
+        dsp.set_config(cfg);
+        assert!(!dsp.autoeq_active());
+
+        let mut tail = sine_stereo(440.0, 48_000.0, 2048, 0.45);
+        dsp.process_interleaved(&mut tail);
+        assert!(tail.iter().all(|s| s.is_finite()));
+        let mut max_delta = (tail[0] - prev_l).abs();
+        for i in 1..2048 {
+            let d = (tail[i * 2] - tail[(i - 1) * 2]).abs();
+            if d > max_delta {
+                max_delta = d;
+            }
+        }
+        assert!(max_delta < 0.25, "unexpected toggle click delta={max_delta}");
+        // Run out the remaining 35ms crossfade tail so autoeq_count retires cleanly.
+        let mut settle = sine_stereo(440.0, 48_000.0, 24_000, 0.45);
+        dsp.process_interleaved(&mut settle);
+        assert!(settle.iter().all(|s| s.is_finite()));
+        assert_eq!(dsp.autoeq_count, 0);
+    }
+
+    #[test]
+    fn measured_lufs_syncs_into_auto_profile_notes() {
+        use crate::models::{MirFeatures, TrackAcousticFingerprint};
+        let mut dsp = RustAudioDsp::new(48_000, "speakers");
+        dsp.notify_track(Some("Hot Track".to_string()), None, Some(5.2));
+        let sig = TrackAcousticFingerprint {
+            video_id: "lufs_sync_test".to_string(),
+            version: 3,
+            features: MirFeatures {
+                sub: 0.16,
+                bass: 0.16,
+                low_mid: 0.18,
+                vocal: 0.18,
+                presence: 0.12,
+                brilliance: 0.08,
+                air: 0.04,
+                spectral_tilt: -4.2,
+                crest_factor: 9.7,
+                transient_flux: 0.40,
+                vocal_mid_ratio: 0.50,
+                vocal_center_contrast: 0.01,
+                vocal_syllabic_mod: 0.16,
+                spectral_flatness: 0.20,
+                harmonic_ratio: 0.54,
+                tempo_pulse: 0.48,
+                stereo_width: 0.33,
+                sample_confidence: 0.90,
+            },
+            integrated_lufs: -8.8,
+            lra_lu: 4.1,
+            true_peak_db: -0.2,
+            analyzed_at: "2026-12-28T01:00:00Z".to_string(),
+        };
+        dsp.seed_prescan_signature(&sig, "cache", true);
+        let prof = dsp.active_auto_profile().expect("auto profile locked");
+        let expected = (-14.0 - (-8.8_f64)) * 0.85;
+        assert!((prof.loudness_gain_db - expected).abs() < 1e-3);
+        let note = prof
+            .notes
+            .iter()
+            .find(|n| n.starts_with("Loudness match:"))
+            .expect("loudness match note present");
+        assert_eq!(note, &format!("Loudness match: {:+.1} dB", expected));
     }
 }

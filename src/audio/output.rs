@@ -2,7 +2,7 @@ use crate::audio::device::detect_default_output_device;
 use ringbuf::traits::Consumer;
 use ringbuf::HeapCons;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,7 +71,15 @@ pub struct WasapiOutput {
     desired_mode: Arc<Mutex<WasapiMode>>,
     desired_rate: Arc<AtomicU64>,
     raw_stream: Arc<AtomicBool>,
+    wake_signal: Arc<(Mutex<u64>, Condvar)>,
     thread: Option<JoinHandle<()>>,
+}
+
+fn notify_wake(wake: &Arc<(Mutex<u64>, Condvar)>) {
+    if let Ok(mut g) = wake.0.lock() {
+        *g = g.wrapping_add(1);
+        wake.1.notify_one();
+    }
 }
 
 impl WasapiOutput {
@@ -87,6 +95,7 @@ impl WasapiOutput {
         let desired_mode = Arc::new(Mutex::new(initial_mode));
         let desired_rate = Arc::new(AtomicU64::new(48000));
         let raw_stream = Arc::new(AtomicBool::new(true));
+        let wake_signal = Arc::new((Mutex::new(0u64), Condvar::new()));
 
         let st_c = Arc::clone(&status);
         let gen_c = Arc::clone(&reconfig_gen);
@@ -96,17 +105,18 @@ impl WasapiOutput {
         let mode_c = Arc::clone(&desired_mode);
         let rate_c = Arc::clone(&desired_rate);
         let raw_c = Arc::clone(&raw_stream);
+        let wake_c = Arc::clone(&wake_signal);
 
         let thread = std::thread::Builder::new()
             .name("terminusm-wasapi".to_string())
             .spawn(move || {
                 #[cfg(windows)]
                 run_wasapi_thread(
-                    consumer, st_c, gen_c, act_c, flush_c, shut_c, mode_c, rate_c, raw_c,
+                    consumer, st_c, gen_c, act_c, flush_c, shut_c, mode_c, rate_c, raw_c, wake_c,
                 );
                 #[cfg(not(windows))]
                 run_stub_thread(
-                    consumer, st_c, gen_c, act_c, flush_c, shut_c, mode_c, rate_c, raw_c,
+                    consumer, st_c, gen_c, act_c, flush_c, shut_c, mode_c, rate_c, raw_c, wake_c,
                 );
             })
             .expect("spawn wasapi output thread");
@@ -120,16 +130,19 @@ impl WasapiOutput {
             desired_mode,
             desired_rate,
             raw_stream,
+            wake_signal,
             thread: Some(thread),
         }
     }
 
     pub fn set_active(&self, active: bool) {
         self.active.store(active, Ordering::Release);
+        notify_wake(&self.wake_signal);
     }
 
     pub fn request_flush(&self) {
         self.flush_flag.store(true, Ordering::Release);
+        notify_wake(&self.wake_signal);
     }
 
     pub fn set_mode(&self, mode: WasapiMode) {
@@ -139,6 +152,7 @@ impl WasapiOutput {
         if let Ok(mut st) = self.status.lock() {
             st.requested_mode = mode.as_str().to_string();
         }
+        notify_wake(&self.wake_signal);
     }
 
     pub fn set_raw_stream(&self, enabled: bool) {
@@ -146,10 +160,12 @@ impl WasapiOutput {
         if let Ok(mut st) = self.status.lock() {
             st.raw_stream_requested = enabled;
         }
+        notify_wake(&self.wake_signal);
     }
 
     pub fn set_desired_rate(&self, rate: u32) {
         self.desired_rate.store(rate.max(8000) as u64, Ordering::Release);
+        notify_wake(&self.wake_signal);
     }
 
     pub fn reconfig_gen(&self) -> u64 {
@@ -163,6 +179,7 @@ impl WasapiOutput {
     pub fn shutdown(&mut self) {
         self.active.store(false, Ordering::Release);
         self.shutdown.store(true, Ordering::Release);
+        notify_wake(&self.wake_signal);
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
@@ -187,6 +204,7 @@ fn run_stub_thread(
     _desired_mode: Arc<Mutex<WasapiMode>>,
     _desired_rate: Arc<AtomicU64>,
     _raw_stream: Arc<AtomicBool>,
+    wake_signal: Arc<(Mutex<u64>, Condvar)>,
 ) {
     if let Ok(mut st) = status.lock() {
         st.active_mode = "unavailable".to_string();
@@ -199,8 +217,15 @@ fn run_stub_thread(
         }
         if active.load(Ordering::Acquire) {
             let _ = consumer.pop_slice(&mut scratch);
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        } else {
+            let guard = wake_signal.0.lock().unwrap_or_else(|e| e.into_inner());
+            drop(wake_signal.1.wait_while(guard, |_| {
+                !active.load(Ordering::Acquire)
+                    && !shutdown.load(Ordering::Acquire)
+                    && !flush_flag.load(Ordering::Acquire)
+            }));
         }
-        std::thread::sleep(std::time::Duration::from_millis(16));
     }
 }
 
@@ -523,6 +548,7 @@ fn run_wasapi_thread(
     desired_mode: Arc<Mutex<WasapiMode>>,
     desired_rate: Arc<AtomicU64>,
     raw_stream: Arc<AtomicBool>,
+    wake_signal: Arc<(Mutex<u64>, Condvar)>,
 ) {
     let _ = wasapi::initialize_mta();
     let mut f32_buf = vec![0.0f32; 4800 * 2];
@@ -539,7 +565,12 @@ fn run_wasapi_thread(
                     st.active_mode = "idle".to_string();
                 }
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            let guard = wake_signal.0.lock().unwrap_or_else(|e| e.into_inner());
+            drop(wake_signal.1.wait_while(guard, |_| {
+                !active.load(Ordering::Acquire)
+                    && !shutdown.load(Ordering::Acquire)
+                    && !flush_flag.load(Ordering::Acquire)
+            }));
             continue;
         }
 

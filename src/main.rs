@@ -18,6 +18,7 @@ use api::{
 use clap::Parser;
 use db::Database;
 use models::{PlaybackSession, SmtcMetadataPayload, SmtcPlaybackPayload};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -342,12 +343,231 @@ impl ResizeHit {
     }
 }
 
+#[derive(Debug, Clone)]
+struct MonitorRect {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    scale_factor: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct WindowGeometry {
+    width: f64,
+    height: f64,
+    #[serde(default)]
+    x: Option<i32>,
+    #[serde(default)]
+    y: Option<i32>,
+    #[serde(default)]
+    maximized: bool,
+}
+
+const DEFAULT_WINDOW_WIDTH: f64 = 1600.0;
+const DEFAULT_WINDOW_HEIGHT: f64 = 960.0;
+const MIN_WINDOW_WIDTH: f64 = 900.0;
+const MIN_WINDOW_HEIGHT: f64 = 620.0;
+const MAX_WINDOW_WIDTH: f64 = 3840.0;
+const MAX_WINDOW_HEIGHT: f64 = 2160.0;
+
+fn compute_default_window_geometry(primary: Option<&MonitorRect>) -> WindowGeometry {
+    let Some(m) = primary else {
+        return WindowGeometry {
+            width: DEFAULT_WINDOW_WIDTH,
+            height: DEFAULT_WINDOW_HEIGHT,
+            x: None,
+            y: None,
+            maximized: false,
+        };
+    };
+    let scale = if m.scale_factor.is_finite() && m.scale_factor > 0.0 {
+        m.scale_factor
+    } else {
+        1.0
+    };
+    let mon_w = m.width as f64 / scale;
+    let mon_h = m.height as f64 / scale;
+    let width = DEFAULT_WINDOW_WIDTH
+        .min(mon_w * 0.88)
+        .max(MIN_WINDOW_WIDTH);
+    let height = DEFAULT_WINDOW_HEIGHT
+        .min(mon_h * 0.86)
+        .max(MIN_WINDOW_HEIGHT);
+    let width_px = (width * scale).round() as i32;
+    let height_px = (height * scale).round() as i32;
+    let x = m.x + ((m.width as i32 - width_px) / 2).max(0);
+    let y = m.y + ((m.height as i32 - height_px) / 2).max(0);
+    WindowGeometry {
+        width,
+        height,
+        x: Some(x),
+        y: Some(y),
+        maximized: false,
+    }
+}
+
+fn position_intersects_monitors(
+    x: i32,
+    y: i32,
+    width_px: i32,
+    height_px: i32,
+    monitors: &[MonitorRect],
+) -> bool {
+    if monitors.is_empty() {
+        return x > -10_000 && y > -10_000;
+    }
+    let right = x.saturating_add(width_px.max(1));
+    let bottom = y.saturating_add(height_px.max(1));
+    monitors.iter().any(|m| {
+        let mr = m.x.saturating_add(m.width as i32);
+        let mb = m.y.saturating_add(m.height as i32);
+        let overlap_w = right.min(mr) - x.max(m.x);
+        let overlap_h = bottom.min(mb) - y.max(m.y);
+        overlap_w >= 200 && overlap_h >= 120
+    })
+}
+
+fn load_window_geometry(data_dir: &Path, monitors: &[MonitorRect]) -> Option<WindowGeometry> {
+    let raw = std::fs::read_to_string(data_dir.join("window_state.json")).ok()?;
+    let mut geom: WindowGeometry = serde_json::from_str(&raw).ok()?;
+    if !geom.width.is_finite() || !geom.height.is_finite() {
+        return None;
+    }
+    geom.width = geom.width.clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH);
+    geom.height = geom.height.clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT);
+    if let (Some(x), Some(y)) = (geom.x, geom.y) {
+        let scale = monitors
+            .first()
+            .map(|m| m.scale_factor)
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .unwrap_or(1.0);
+        let w_px = (geom.width * scale).round() as i32;
+        let h_px = (geom.height * scale).round() as i32;
+        if !position_intersects_monitors(x, y, w_px, h_px, monitors) {
+            geom.x = None;
+            geom.y = None;
+        }
+    }
+    Some(geom)
+}
+
+fn save_window_geometry(data_dir: &Path, geom: &WindowGeometry) {
+    if let Ok(json) = serde_json::to_string_pretty(geom) {
+        let _ = std::fs::write(data_dir.join("window_state.json"), json);
+    }
+}
+
+fn capture_window_geometry(window: &tao::window::Window, saved: &mut WindowGeometry) {
+    saved.maximized = window.is_maximized();
+    if window.is_visible() && !window.is_minimized() && !window.is_maximized() {
+        let scale = window.scale_factor();
+        let logical: tao::dpi::LogicalSize<f64> = window.inner_size().to_logical(scale);
+        if logical.width >= MIN_WINDOW_WIDTH && logical.height >= MIN_WINDOW_HEIGHT {
+            saved.width = logical.width.clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH);
+            saved.height = logical.height.clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT);
+        }
+        if let Ok(pos) = window.outer_position() {
+            if pos.x > -10_000 && pos.y > -10_000 {
+                saved.x = Some(pos.x);
+                saved.y = Some(pos.y);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IdlePowerAction {
+    webview_visible: bool,
+    webview_low_memory: bool,
+    allow_idle_trim: bool,
+    trim_webview_children: bool,
+    delay_secs: u64,
+}
+
+fn compute_idle_action(hidden: bool, minimized: bool, playing: bool) -> IdlePowerAction {
+    if hidden {
+        IdlePowerAction {
+            webview_visible: false,
+            webview_low_memory: true,
+            allow_idle_trim: !playing,
+            trim_webview_children: !playing,
+            delay_secs: if playing { 0 } else { 20 },
+        }
+    } else if minimized {
+        IdlePowerAction {
+            webview_visible: true,
+            webview_low_memory: true,
+            allow_idle_trim: !playing,
+            trim_webview_children: !playing,
+            delay_secs: if playing { 0 } else { 25 },
+        }
+    } else {
+        IdlePowerAction {
+            webview_visible: true,
+            webview_low_memory: false,
+            allow_idle_trim: !playing,
+            trim_webview_children: false,
+            delay_secs: if playing { 0 } else { 45 },
+        }
+    }
+}
+
+fn apply_webview_power_mode(
+    mwv: &wry::WebView,
+    visible: bool,
+    low_memory: bool,
+    cur_visible: &mut bool,
+    cur_low_memory: &mut bool,
+) {
+    #[cfg(target_os = "windows")]
+    {
+        use wry::{MemoryUsageLevel, WebViewExtWindows};
+        if visible != *cur_visible {
+            let _ = mwv.set_visible(visible);
+            *cur_visible = visible;
+        }
+        if low_memory != *cur_low_memory {
+            let level = if low_memory {
+                MemoryUsageLevel::Low
+            } else {
+                MemoryUsageLevel::Normal
+            };
+            let _ = mwv.set_memory_usage_level(level);
+            *cur_low_memory = low_memory;
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (mwv, visible, low_memory, cur_visible, cur_low_memory);
+    }
+}
+
+fn schedule_idle_check(
+    idle_gen: &mut u64,
+    delay_secs: u64,
+    proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
+    rt_handle: &tokio::runtime::Handle,
+) {
+    *idle_gen = idle_gen.wrapping_add(1);
+    if delay_secs == 0 {
+        return;
+    }
+    let cur_gen = *idle_gen;
+    let p = proxy.clone();
+    rt_handle.spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(delay_secs)).await;
+        let _ = p.send_event(UserEvent::IdleCheck(cur_gen));
+    });
+}
+
 #[derive(Debug)]
 enum UserEvent {
     Minimize,
     Maximize,
     DragWindow,
     CloseWindow,
+    IdleCheck(u64),
     ResizeMove(i32, i32),
     ResizeDown(i32, i32),
     OpenGoogleLogin,
@@ -522,14 +742,49 @@ fn launch_desktop_window(
             .ok()
     });
 
-    let window = WindowBuilder::new()
+    let monitors: Vec<MonitorRect> = event_loop
+        .available_monitors()
+        .map(|m| {
+            let pos = m.position();
+            let sz = m.size();
+            MonitorRect {
+                x: pos.x,
+                y: pos.y,
+                width: sz.width,
+                height: sz.height,
+                scale_factor: m.scale_factor(),
+            }
+        })
+        .collect();
+    let primary_monitor = event_loop.primary_monitor().map(|m| {
+        let pos = m.position();
+        let sz = m.size();
+        MonitorRect {
+            x: pos.x,
+            y: pos.y,
+            width: sz.width,
+            height: sz.height,
+            scale_factor: m.scale_factor(),
+        }
+    });
+    let initial_geom = load_window_geometry(&data_dir, &monitors)
+        .unwrap_or_else(|| compute_default_window_geometry(primary_monitor.as_ref()));
+
+    let mut win_builder = WindowBuilder::new()
         .with_title("TerminusM")
         .with_decorations(false)
-        .with_inner_size(LogicalSize::new(1380.0, 880.0))
-        .with_min_inner_size(LogicalSize::new(900.0, 620.0))
-        .with_window_icon(build_app_icon())
+        .with_inner_size(LogicalSize::new(initial_geom.width, initial_geom.height))
+        .with_min_inner_size(LogicalSize::new(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT))
+        .with_maximized(initial_geom.maximized)
+        .with_window_icon(build_app_icon());
+    if let (Some(x), Some(y)) = (initial_geom.x, initial_geom.y) {
+        win_builder = win_builder.with_position(tao::dpi::PhysicalPosition::new(x, y));
+    }
+    let window = win_builder
         .build(&event_loop)
         .expect("Failed to create TerminusM window");
+    let mut saved_geom = initial_geom;
+    let mut last_geom_save = Instant::now();
     win_identity::apply_window_identity(&window, &icon_path);
     let main_window_id = window.id();
 
@@ -653,7 +908,7 @@ fn launch_desktop_window(
     };
 
     let mut main_webview = Some(webview);
-    win_identity::spawn_volume_mixer_brander(icon_path);
+    let brand_ctrl = win_identity::spawn_volume_mixer_brander(icon_path);
     let mut auth_popup: Option<(tao::window::Window, wry::WebView)> = None;
     let mut auth_sync_in_flight = false;
     let mut silent_auth: Option<(u64, tao::window::Window, wry::WebView, String)> = None;
@@ -661,7 +916,16 @@ fn launch_desktop_window(
     let mut silent_waiters: Vec<tokio::sync::oneshot::Sender<Result<String, String>>> = Vec::new();
     let mut last_silent_ok: Option<Instant> = None;
     let mut last_silent_fail: Option<Instant> = None;
+    let mut window_hidden_to_tray = false;
+    let mut window_minimized = false;
+    let mut webview_visible = true;
+    let mut webview_low_memory = false;
+    let mut ui_playing = false;
+    let mut idle_gen: u64 = 0;
     let proxy_loop = event_loop.create_proxy();
+
+    let boot_action = compute_idle_action(false, false, false);
+    schedule_idle_check(&mut idle_gen, boot_action.delay_secs, &proxy_loop, &rt_handle);
 
     let proxy_bridge = event_loop.create_proxy();
     rt_handle.spawn(async move {
@@ -680,15 +944,104 @@ fn launch_desktop_window(
 
         match event {
             Event::WindowEvent {
+                event: WindowEvent::Resized(_) | WindowEvent::Moved(_),
+                window_id,
+                ..
+            } if window_id == main_window_id => {
+                let is_min = window.is_minimized();
+                if is_min && !window_minimized && !window_hidden_to_tray {
+                    window_minimized = true;
+                    let playing = ui_playing || state.audio_engine.is_active_playback();
+                    let action = compute_idle_action(false, true, playing);
+                    if let Some(ref mwv) = main_webview {
+                        apply_webview_power_mode(
+                            mwv,
+                            action.webview_visible,
+                            action.webview_low_memory,
+                            &mut webview_visible,
+                            &mut webview_low_memory,
+                        );
+                    }
+                    if action.allow_idle_trim {
+                        schedule_idle_check(&mut idle_gen, action.delay_secs, &proxy_loop, &rt_handle);
+                    }
+                } else if !is_min && window_minimized && !window_hidden_to_tray {
+                    window_minimized = false;
+                    let playing = ui_playing || state.audio_engine.is_active_playback();
+                    let action = compute_idle_action(false, false, playing);
+                    if let Some(ref mwv) = main_webview {
+                        apply_webview_power_mode(
+                            mwv,
+                            action.webview_visible,
+                            action.webview_low_memory,
+                            &mut webview_visible,
+                            &mut webview_low_memory,
+                        );
+                    }
+                    if action.allow_idle_trim {
+                        schedule_idle_check(&mut idle_gen, action.delay_secs, &proxy_loop, &rt_handle);
+                    }
+                }
+                if !is_min {
+                    capture_window_geometry(&window, &mut saved_geom);
+                    if last_geom_save.elapsed() >= std::time::Duration::from_millis(500) {
+                        save_window_geometry(&data_dir, &saved_geom);
+                        last_geom_save = Instant::now();
+                    }
+                }
+            }
+            Event::WindowEvent {
+                event: WindowEvent::Focused(true),
+                window_id,
+                ..
+            } if window_id == main_window_id => {
+                if window_hidden_to_tray || window_minimized || !webview_visible || webview_low_memory {
+                    window_hidden_to_tray = false;
+                    window_minimized = false;
+                    let playing = ui_playing || state.audio_engine.is_active_playback();
+                    let action = compute_idle_action(false, false, playing);
+                    if let Some(ref mwv) = main_webview {
+                        apply_webview_power_mode(
+                            mwv,
+                            action.webview_visible,
+                            action.webview_low_memory,
+                            &mut webview_visible,
+                            &mut webview_low_memory,
+                        );
+                    }
+                    if action.allow_idle_trim {
+                        schedule_idle_check(&mut idle_gen, action.delay_secs, &proxy_loop, &rt_handle);
+                    }
+                }
+            }
+            Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 window_id,
                 ..
             } => {
                 if window_id == main_window_id {
+                    capture_window_geometry(&window, &mut saved_geom);
+                    save_window_geometry(&data_dir, &saved_geom);
                     let _ = auth_popup.take();
                     if tray_icon.is_some() {
+                        window_hidden_to_tray = true;
+                        let playing = ui_playing || state.audio_engine.is_active_playback();
+                        let action = compute_idle_action(true, window_minimized, playing);
+                        if let Some(ref mwv) = main_webview {
+                            apply_webview_power_mode(
+                                mwv,
+                                action.webview_visible,
+                                action.webview_low_memory,
+                                &mut webview_visible,
+                                &mut webview_low_memory,
+                            );
+                        }
                         window.set_visible(false);
+                        if action.allow_idle_trim {
+                            schedule_idle_check(&mut idle_gen, action.delay_secs, &proxy_loop, &rt_handle);
+                        }
                     } else {
+                        brand_ctrl.shutdown();
                         let _ = auth_popup.take();
                         let _ = main_webview.take();
                         let _ = tray_icon.take();
@@ -709,10 +1062,28 @@ fn launch_desktop_window(
                 }
             }
             Event::UserEvent(UserEvent::CloseWindow) => {
+                capture_window_geometry(&window, &mut saved_geom);
+                save_window_geometry(&data_dir, &saved_geom);
                 let _ = auth_popup.take();
                 if tray_icon.is_some() {
+                    window_hidden_to_tray = true;
+                    let playing = ui_playing || state.audio_engine.is_active_playback();
+                    let action = compute_idle_action(true, window_minimized, playing);
+                    if let Some(ref mwv) = main_webview {
+                        apply_webview_power_mode(
+                            mwv,
+                            action.webview_visible,
+                            action.webview_low_memory,
+                            &mut webview_visible,
+                            &mut webview_low_memory,
+                        );
+                    }
                     window.set_visible(false);
+                    if action.allow_idle_trim {
+                        schedule_idle_check(&mut idle_gen, action.delay_secs, &proxy_loop, &rt_handle);
+                    }
                 } else {
+                    brand_ctrl.shutdown();
                     let _ = main_webview.take();
                     let _ = tray_icon.take();
                     let _ = smtc.take();
@@ -725,8 +1096,44 @@ fn launch_desktop_window(
                 }
             }
             Event::UserEvent(user_event) => match user_event {
-                UserEvent::Minimize => window.set_minimized(true),
-                UserEvent::Maximize => window.set_maximized(!window.is_maximized()),
+                UserEvent::Minimize => {
+                    window_minimized = true;
+                    let playing = ui_playing || state.audio_engine.is_active_playback();
+                    let action = compute_idle_action(window_hidden_to_tray, true, playing);
+                    if let Some(ref mwv) = main_webview {
+                        apply_webview_power_mode(
+                            mwv,
+                            action.webview_visible,
+                            action.webview_low_memory,
+                            &mut webview_visible,
+                            &mut webview_low_memory,
+                        );
+                    }
+                    window.set_minimized(true);
+                    if action.allow_idle_trim {
+                        schedule_idle_check(&mut idle_gen, action.delay_secs, &proxy_loop, &rt_handle);
+                    }
+                }
+                UserEvent::IdleCheck(gen) => {
+                    if gen != idle_gen {
+                        return;
+                    }
+                    let playing = ui_playing || state.audio_engine.is_active_playback();
+                    let action = compute_idle_action(window_hidden_to_tray, window_minimized, playing);
+                    if !action.allow_idle_trim {
+                        return;
+                    }
+                    state.audio_engine.enter_idle_trim();
+                    let trim_children = action.trim_webview_children;
+                    rt_handle.spawn_blocking(move || {
+                        win_identity::trim_app_working_sets(trim_children);
+                    });
+                }
+                UserEvent::Maximize => {
+                    window.set_maximized(!window.is_maximized());
+                    capture_window_geometry(&window, &mut saved_geom);
+                    save_window_geometry(&data_dir, &saved_geom);
+                }
                 UserEvent::DragWindow => {
                     let _ = window.drag_window();
                 }
@@ -1079,12 +1486,46 @@ fn launch_desktop_window(
                     | TrayIconEvent::DoubleClick {
                         button: MouseButton::Left,
                         ..
-                    } => restore_main_window(&window),
+                    } => {
+                        window_hidden_to_tray = false;
+                        window_minimized = false;
+                        let playing = ui_playing || state.audio_engine.is_active_playback();
+                        let action = compute_idle_action(false, false, playing);
+                        if let Some(ref mwv) = main_webview {
+                            apply_webview_power_mode(
+                                mwv,
+                                action.webview_visible,
+                                action.webview_low_memory,
+                                &mut webview_visible,
+                                &mut webview_low_memory,
+                            );
+                        }
+                        restore_main_window(&window);
+                        if action.allow_idle_trim {
+                            schedule_idle_check(&mut idle_gen, action.delay_secs, &proxy_loop, &rt_handle);
+                        }
+                    }
                     _ => {}
                 },
                 UserEvent::TrayMenu(ev) => {
                     if ev.id == open_id {
+                        window_hidden_to_tray = false;
+                        window_minimized = false;
+                        let playing = ui_playing || state.audio_engine.is_active_playback();
+                        let action = compute_idle_action(false, false, playing);
+                        if let Some(ref mwv) = main_webview {
+                            apply_webview_power_mode(
+                                mwv,
+                                action.webview_visible,
+                                action.webview_low_memory,
+                                &mut webview_visible,
+                                &mut webview_low_memory,
+                            );
+                        }
                         restore_main_window(&window);
+                        if action.allow_idle_trim {
+                            schedule_idle_check(&mut idle_gen, action.delay_secs, &proxy_loop, &rt_handle);
+                        }
                     } else if ev.id == play_pause_id {
                         if let Some(ref mwv) = main_webview {
                             let script =
@@ -1104,6 +1545,9 @@ fn launch_desktop_window(
                             let _ = mwv.evaluate_script(&script);
                         }
                     } else if ev.id == quit_id {
+                        capture_window_geometry(&window, &mut saved_geom);
+                        save_window_geometry(&data_dir, &saved_geom);
+                        brand_ctrl.shutdown();
                         let _ = silent_auth.take();
                         silent_waiters.clear();
                         let _ = auth_popup.take();
@@ -1135,11 +1579,23 @@ fn launch_desktop_window(
                     }
                 }
                 UserEvent::UpdateSmtcPlayback(pb) => {
+                    let now_playing = pb.state == "playing" || state.audio_engine.is_active_playback();
+                    ui_playing = now_playing;
+                    brand_ctrl.notify_playback_active(now_playing);
+                    let action = compute_idle_action(window_hidden_to_tray, window_minimized, now_playing);
+                    if action.allow_idle_trim {
+                        schedule_idle_check(&mut idle_gen, action.delay_secs, &proxy_loop, &rt_handle);
+                    } else {
+                        idle_gen = idle_gen.wrapping_add(1);
+                    }
                     if let Some(ref mut s) = smtc {
                         s.set_playback(&pb);
                     }
                 }
                 UserEvent::QuitApp => {
+                    capture_window_geometry(&window, &mut saved_geom);
+                    save_window_geometry(&data_dir, &saved_geom);
+                    brand_ctrl.shutdown();
                     let _ = silent_auth.take();
                     silent_waiters.clear();
                     let _ = auth_popup.take();
@@ -1252,8 +1708,9 @@ fn main() {
 mod tests {
     use super::{
         build_app_icon, build_cookie_header_from_pairs, build_tray_icon,
-        is_google_interactive_login_url, is_youtube_music_url, normalize_custom_protocol_path,
-        sanitize_tray_tooltip,
+        compute_default_window_geometry, compute_idle_action, is_google_interactive_login_url,
+        is_youtube_music_url, load_window_geometry, normalize_custom_protocol_path,
+        sanitize_tray_tooltip, save_window_geometry, MonitorRect, WindowGeometry,
     };
 
     #[test]
@@ -1350,5 +1807,119 @@ mod tests {
         let started = std::time::Instant::now();
         rt.shutdown_timeout(std::time::Duration::from_millis(120));
         assert!(started.elapsed() < std::time::Duration::from_millis(800));
+    }
+
+    #[test]
+    fn window_geometry_clamps_to_small_and_ultrawide_monitors() {
+        let fallback = compute_default_window_geometry(None);
+        assert_eq!(fallback.width, 1600.0);
+        assert_eq!(fallback.height, 960.0);
+        assert_eq!(fallback.x, None);
+        assert_eq!(fallback.y, None);
+
+        let laptop = MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1366,
+            height: 768,
+            scale_factor: 1.0,
+        };
+        let g_laptop = compute_default_window_geometry(Some(&laptop));
+        assert!(g_laptop.width <= 1366.0 * 0.88 + 0.1 && g_laptop.width >= 900.0);
+        assert!(g_laptop.height <= 768.0 * 0.86 + 0.1 && g_laptop.height >= 620.0);
+        assert!(g_laptop.x.unwrap() >= 0 && g_laptop.y.unwrap() >= 0);
+
+        let ultrawide = MonitorRect {
+            x: 0,
+            y: 0,
+            width: 3440,
+            height: 1440,
+            scale_factor: 1.0,
+        };
+        let g_wide = compute_default_window_geometry(Some(&ultrawide));
+        assert_eq!(g_wide.width, 1600.0);
+        assert_eq!(g_wide.height, 960.0);
+        assert_eq!(g_wide.x, Some((3440 - 1600) / 2));
+        assert_eq!(g_wide.y, Some((1440 - 960) / 2));
+    }
+
+    #[test]
+    fn window_geometry_roundtrip_and_offscreen_position_guard() {
+        let tmp = std::env::temp_dir().join(format!(
+            "terminusm_wingeom_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let monitors = vec![MonitorRect {
+            x: 0,
+            y: 0,
+            width: 2560,
+            height: 1440,
+            scale_factor: 1.0,
+        }];
+
+        let valid = WindowGeometry {
+            width: 1720.0,
+            height: 980.0,
+            x: Some(420),
+            y: Some(180),
+            maximized: false,
+        };
+        save_window_geometry(&tmp, &valid);
+        assert_eq!(load_window_geometry(&tmp, &monitors), Some(valid));
+
+        let offscreen = WindowGeometry {
+            width: 1600.0,
+            height: 960.0,
+            x: Some(-32000),
+            y: Some(-32000),
+            maximized: false,
+        };
+        save_window_geometry(&tmp, &offscreen);
+        let loaded = load_window_geometry(&tmp, &monitors).unwrap();
+        assert_eq!(loaded.width, 1600.0);
+        assert_eq!(loaded.height, 960.0);
+        assert_eq!(loaded.x, None);
+        assert_eq!(loaded.y, None);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn idle_power_action_never_trims_while_playing() {
+        let tray_playing = compute_idle_action(true, false, true);
+        assert!(!tray_playing.webview_visible);
+        assert!(tray_playing.webview_low_memory);
+        assert!(!tray_playing.allow_idle_trim);
+        assert!(!tray_playing.trim_webview_children);
+
+        let tray_paused = compute_idle_action(true, false, false);
+        assert!(!tray_paused.webview_visible);
+        assert!(tray_paused.webview_low_memory);
+        assert!(tray_paused.allow_idle_trim);
+        assert!(tray_paused.trim_webview_children);
+        assert_eq!(tray_paused.delay_secs, 20);
+
+        let min_paused = compute_idle_action(false, true, false);
+        assert!(min_paused.webview_visible);
+        assert!(min_paused.webview_low_memory);
+        assert!(min_paused.allow_idle_trim);
+        assert!(min_paused.trim_webview_children);
+        assert_eq!(min_paused.delay_secs, 25);
+
+        let vis_paused = compute_idle_action(false, false, false);
+        assert!(vis_paused.webview_visible);
+        assert!(!vis_paused.webview_low_memory);
+        assert!(vis_paused.allow_idle_trim);
+        assert!(!vis_paused.trim_webview_children);
+        assert_eq!(vis_paused.delay_secs, 45);
+
+        let vis_playing = compute_idle_action(false, false, true);
+        assert!(vis_playing.webview_visible);
+        assert!(!vis_playing.webview_low_memory);
+        assert!(!vis_playing.allow_idle_trim);
     }
 }

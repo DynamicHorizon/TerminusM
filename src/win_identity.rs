@@ -2,6 +2,8 @@
 mod imp {
     use std::collections::{HashMap, HashSet};
     use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::thread::JoinHandle;
     use std::time::Duration;
     use tao::platform::windows::WindowExtWindows;
     use windows::core::{w, Interface, GUID, PCWSTR, PWSTR};
@@ -26,9 +28,9 @@ mod imp {
         JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
     use windows::Win32::System::Threading::{
-        CreateMutexW, GetCurrentProcess, GetProcessTimes, OpenProcess, TerminateProcess,
-        WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-        PROCESS_TERMINATE,
+        CreateMutexW, GetCurrentProcess, GetProcessTimes, OpenProcess, SetProcessWorkingSetSize,
+        TerminateProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     };
     use windows::Win32::UI::Shell::PropertiesSystem::{
         IPropertyStore, SHGetPropertyStoreForWindow,
@@ -369,23 +371,160 @@ mod imp {
         }
     }
 
-    pub fn spawn_volume_mixer_brander(icon_path: PathBuf) {
+    struct BrandState {
+        playing: bool,
+        kick_gen: u64,
+        shutdown: bool,
+    }
+
+    pub struct VolumeMixerBrander {
+        state: Arc<(Mutex<BrandState>, Condvar)>,
+        thread: Mutex<Option<JoinHandle<()>>>,
+    }
+
+    impl VolumeMixerBrander {
+        pub fn notify_playback_active(&self, playing: bool) {
+            if let Ok(mut g) = self.state.0.lock() {
+                let starting = playing && !g.playing;
+                g.playing = playing;
+                if starting {
+                    g.kick_gen = g.kick_gen.wrapping_add(1);
+                }
+                self.state.1.notify_one();
+            }
+        }
+
+        pub fn shutdown(&self) {
+            if let Ok(mut g) = self.state.0.lock() {
+                g.shutdown = true;
+                self.state.1.notify_one();
+            }
+            if let Ok(mut t) = self.thread.lock() {
+                if let Some(handle) = t.take() {
+                    let _ = handle.join();
+                }
+            }
+        }
+    }
+
+    impl Drop for VolumeMixerBrander {
+        fn drop(&mut self) {
+            self.shutdown();
+        }
+    }
+
+    pub fn spawn_volume_mixer_brander(icon_path: PathBuf) -> VolumeMixerBrander {
         let root_pid = std::process::id();
         let icon_str = icon_path.to_string_lossy().to_string();
-        let _ = std::thread::Builder::new()
+        let state = Arc::new((
+            Mutex::new(BrandState {
+                playing: false,
+                kick_gen: 0,
+                shutdown: false,
+            }),
+            Condvar::new(),
+        ));
+        let st_c = Arc::clone(&state);
+        let thread = std::thread::Builder::new()
             .name("terminusm-audio-brand".to_string())
             .spawn(move || {
                 unsafe {
                     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                 }
-                std::thread::sleep(Duration::from_millis(350));
-                loop {
+                // Two quick boot passes to brand any initial audio session, then park on Condvar.
+                for wait_ms in [350u64, 1500u64] {
+                    let guard = st_c.0.lock().unwrap_or_else(|e| e.into_inner());
+                    let (g, _) = st_c
+                        .1
+                        .wait_timeout_while(guard, Duration::from_millis(wait_ms), |s| !s.shutdown)
+                        .unwrap_or_else(|e| e.into_inner());
+                    if g.shutdown {
+                        return;
+                    }
+                    drop(g);
                     unsafe {
                         brand_matching_audio_sessions(root_pid, &icon_str);
                     }
-                    std::thread::sleep(Duration::from_millis(1500));
                 }
-            });
+
+                let mut seen_gen = 0u64;
+                loop {
+                    let (fresh_kick, playing) = {
+                        let guard = st_c.0.lock().unwrap_or_else(|e| e.into_inner());
+                        let guard = st_c
+                            .1
+                            .wait_while(guard, |s| {
+                                !s.playing && !s.shutdown && s.kick_gen == seen_gen
+                            })
+                            .unwrap_or_else(|e| e.into_inner());
+                        if guard.shutdown {
+                            break;
+                        }
+                        let kicked = guard.kick_gen != seen_gen;
+                        seen_gen = guard.kick_gen;
+                        (kicked, guard.playing)
+                    };
+
+                    if playing || fresh_kick {
+                        unsafe {
+                            brand_matching_audio_sessions(root_pid, &icon_str);
+                        }
+                        if fresh_kick {
+                            // One quick follow-up so a newly created WASAPI session gets branded.
+                            let guard = st_c.0.lock().unwrap_or_else(|e| e.into_inner());
+                            let (g, _) = st_c
+                                .1
+                                .wait_timeout_while(guard, Duration::from_millis(1500), |s| {
+                                    s.playing && !s.shutdown && s.kick_gen == seen_gen
+                                })
+                                .unwrap_or_else(|e| e.into_inner());
+                            if g.shutdown {
+                                break;
+                            }
+                            let still_playing = g.playing;
+                            drop(g);
+                            if still_playing {
+                                unsafe {
+                                    brand_matching_audio_sessions(root_pid, &icon_str);
+                                }
+                            }
+                        }
+                        let guard = st_c.0.lock().unwrap_or_else(|e| e.into_inner());
+                        drop(st_c.1.wait_timeout_while(
+                            guard,
+                            Duration::from_secs(15),
+                            |s| s.playing && !s.shutdown && s.kick_gen == seen_gen,
+                        ));
+                    }
+                }
+            })
+            .ok();
+
+        VolumeMixerBrander {
+            state,
+            thread: Mutex::new(thread),
+        }
+    }
+
+    pub fn trim_app_working_sets(include_webview_children: bool) {
+        unsafe {
+            let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        }
+        if !include_webview_children {
+            return;
+        }
+        let me = std::process::id();
+        for pid in collect_descendant_pids(me) {
+            if pid == me {
+                continue;
+            }
+            unsafe {
+                if let Ok(handle) = OpenProcess(PROCESS_SET_QUOTA, false, pid) {
+                    let _ = SetProcessWorkingSetSize(handle, usize::MAX, usize::MAX);
+                    let _ = CloseHandle(handle);
+                }
+            }
+        }
     }
 
     /// Terminates `root_pid` and all descendant processes (any exe name, e.g. PyInstaller
@@ -491,7 +630,18 @@ mod imp {
 
     pub fn apply_window_identity(_window: &tao::window::Window, _icon_path: &Path) {}
 
-    pub fn spawn_volume_mixer_brander(_icon_path: PathBuf) {}
+    pub struct VolumeMixerBrander;
+
+    impl VolumeMixerBrander {
+        pub fn notify_playback_active(&self, _playing: bool) {}
+        pub fn shutdown(&self) {}
+    }
+
+    pub fn spawn_volume_mixer_brander(_icon_path: PathBuf) -> VolumeMixerBrander {
+        VolumeMixerBrander
+    }
+
+    pub fn trim_app_working_sets(_include_webview_children: bool) {}
 
     pub fn kill_process_tree(_root_pid: u32) {}
 
@@ -500,7 +650,8 @@ mod imp {
 
 pub use imp::{
     acquire_single_instance_or_focus, apply_window_identity, attach_kill_on_close_job,
-    init_app_identity, kill_process_tree, spawn_volume_mixer_brander, wait_for_process_exit,
+    init_app_identity, kill_process_tree, spawn_volume_mixer_brander, trim_app_working_sets,
+    wait_for_process_exit,
 };
 
 #[cfg(all(test, windows))]
@@ -559,5 +710,18 @@ mod tests {
     fn kill_process_tree_ignores_zero_and_self() {
         super::kill_process_tree(0);
         super::kill_process_tree(std::process::id());
+    }
+
+    #[test]
+    fn volume_mixer_brander_shuts_down_and_trim_succeeds() {
+        let dir = std::env::temp_dir().join(format!("terminusm_brand_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let icon = ensure_ico_file(&dir);
+        let brander = super::spawn_volume_mixer_brander(icon);
+        brander.notify_playback_active(true);
+        brander.notify_playback_active(false);
+        brander.shutdown();
+        super::trim_app_working_sets(false);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

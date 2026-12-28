@@ -55,7 +55,7 @@ import {
   ThemeManager,
 } from "/themes.js";
 
-const APP_VERSION_LABEL = "v1.1.0-beta.4";
+const APP_VERSION_LABEL = "v1.1.0-beta.5";
 const SESSION_STORAGE_KEY = "terminusm_playback_session";
 const MAX_CLIENT_SESSION_QUEUE = 50;
 const themeManager = new ThemeManager();
@@ -146,6 +146,7 @@ const state = {
   currentLyricsId: null,
   soundMeterRaf: null,
   isSeeking: false,
+  pendingSeekFraction: null,
   suggestionIndex: -1,
   suggestions: [],
 };
@@ -288,6 +289,8 @@ const nativeState = {
   pollInFlight: false,
   muted: false,
   lastAutoKey: "",
+  seekGuardUntil: 0,
+  lastActivityTs: performance.now(),
 };
 
 function isNativeEngine() {
@@ -313,6 +316,8 @@ function isPlaybackPaused() {
 }
 
 function enginePost(path, body = null) {
+  nativeState.lastActivityTs = performance.now();
+  scheduleNativeEnginePoll();
   return fetch(path, {
     method: "POST",
     headers: body ? { "Content-Type": "application/json" } : undefined,
@@ -324,6 +329,7 @@ function seekPlayback(sec) {
   const target = Math.max(0, Number(sec) || 0);
   if (isNativeEngine()) {
     nativeState.positionSec = target;
+    nativeState.seekGuardUntil = performance.now() + 500;
     enginePost("/api/engine/seek", { positionSec: target });
     dsp.notifySeek();
     return;
@@ -373,7 +379,7 @@ async function pollNativeEngineOnce() {
     nativeState.buffering = Boolean(snap.buffering);
     nativeState.videoId = snap.videoId || null;
     nativeState.durationSec = Number(snap.durationSec) || 0;
-    if (!state.isSeeking && !state.restoredSession) {
+    if (!state.isSeeking && !state.restoredSession && performance.now() >= nativeState.seekGuardUntil) {
       nativeState.positionSec = Number(snap.positionSec) || 0;
     }
 
@@ -504,15 +510,30 @@ function stopNativeEnginePoller() {
   }
 }
 
+function wakeNativeEnginePoller(pollImmediately = false) {
+  nativeState.lastActivityTs = performance.now();
+  if (!isNativeEngine()) return;
+  if (pollImmediately) {
+    pollNativeEngineOnce().then(() => scheduleNativeEnginePoll());
+  } else {
+    scheduleNativeEnginePoll();
+  }
+}
+
 function scheduleNativeEnginePoll() {
   stopNativeEnginePoller();
   if (!isNativeEngine()) return;
-  const inAudioTab = state.view === "settings" && state.settingsTab === "audio";
-  const delay = document.hidden
-    ? 250
-    : nativeState.playing || nativeState.buffering || inAudioTab
-      ? 33
-      : 220;
+  const active = nativeState.playing || nativeState.buffering;
+  let delay;
+  if (document.hidden) {
+    if (!active) return; // Zero background fetches when hidden & paused
+    delay = 500;
+  } else if (!active) {
+    if (performance.now() - (nativeState.lastActivityTs || 0) >= 15_000) return;
+    delay = 750;
+  } else {
+    delay = 33;
+  }
   nativeState.timer = setTimeout(async () => {
     await pollNativeEngineOnce();
     scheduleNativeEnginePoll();
@@ -523,6 +544,7 @@ dsp.onAutoProfileUpdate = (profile) => {
   refreshDspPill();
   updateAutoSoundSlots(profile);
 };
+dsp.onNativeSync = () => wakeNativeEnginePoller(true);
 
 let deviceChangeTimer = null;
 let lastFocusDeviceCheck = 0;
@@ -547,6 +569,7 @@ navigator.mediaDevices?.addEventListener?.("devicechange", () => {
 });
 
 window.addEventListener("focus", () => {
+  wakeNativeEnginePoller(false);
   const now = Date.now();
   if (now - lastFocusDeviceCheck < 10000) return;
   lastFocusDeviceCheck = now;
@@ -1906,6 +1929,14 @@ function setPlayingState(playing) {
   if ("mediaSession" in navigator) {
     navigator.mediaSession.playbackState = playing ? "playing" : "paused";
   }
+  if (playing) {
+    wakeNativeEnginePoller(false);
+    if (state.view === "settings" && state.settingsTab === "audio" && !document.hidden) {
+      startSoundMeterLoop();
+    }
+  } else {
+    nativeState.lastActivityTs = performance.now();
+  }
   syncTrayTooltip(playing);
   syncSmtcPlayback(playing);
 }
@@ -3019,7 +3050,7 @@ function updateAutoSoundSlots(profile) {
 function startSoundMeterLoop() {
   stopSoundMeterLoop();
   const tick = () => {
-    if (state.view !== "settings" || state.settingsTab !== "audio") {
+    if (document.hidden || state.view !== "settings" || state.settingsTab !== "audio") {
       state.soundMeterRaf = null;
       return;
     }
@@ -3045,9 +3076,13 @@ function startSoundMeterLoop() {
           ? "TRUE-PEAK SAFE"
           : "SAFE";
     }
-    state.soundMeterRaf = requestAnimationFrame(tick);
+    if (!isPlaybackPaused() || nativeState.buffering || meter.peakDb > -58.5) {
+      state.soundMeterRaf = requestAnimationFrame(tick);
+    } else {
+      state.soundMeterRaf = null;
+    }
   };
-  state.soundMeterRaf = requestAnimationFrame(tick);
+  tick();
 }
 
 function renderSettingsShellHeader() {
@@ -4028,6 +4063,7 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
   enhanceAnimatedSelects(els.viewRoot);
 
   if (animate) animateSettingsEnter(isTabSwitch);
+  wakeNativeEnginePoller(true);
   startSoundMeterLoop();
 }
 
@@ -7095,43 +7131,64 @@ function updateMuteIcons() {
 }
 
 // Seek Bar
+function previewSeekFraction(frac) {
+  const clamped = Math.max(0, Math.min(1, frac));
+  const pct = `${(clamped * 100).toFixed(2)}%`;
+  els.seekFill.style.width = pct;
+  els.seekThumb.style.left = pct;
+  els.seekTrack.setAttribute("aria-valuenow", String(Math.round(clamped * 100)));
+  const dur = state.restoredSession ? state.pendingResumeDuration : getPlaybackDuration();
+  if (Number.isFinite(dur) && dur > 0) {
+    els.timeElapsed.textContent = formatTime(clamped * dur);
+  }
+}
+
 function seekToFraction(frac) {
   const clamped = Math.max(0, Math.min(1, frac));
   if (state.restoredSession) {
     if (state.pendingResumeDuration <= 0) return;
     state.pendingResumeTime = clamped * state.pendingResumeDuration;
-    els.timeElapsed.textContent = formatTime(state.pendingResumeTime);
-    const pct = `${(clamped * 100).toFixed(2)}%`;
-    els.seekFill.style.width = pct;
-    els.seekThumb.style.left = pct;
-    els.seekTrack.setAttribute("aria-valuenow", String(Math.round(clamped * 100)));
+    previewSeekFraction(clamped);
     persistPlaybackSession({ force: true });
     return;
   }
   const dur = getPlaybackDuration();
   if (!Number.isFinite(dur) || dur <= 0) return;
   seekPlayback(clamped * dur);
-  const pct = `${(clamped * 100).toFixed(2)}%`;
-  els.seekFill.style.width = pct;
-  els.seekThumb.style.left = pct;
+  previewSeekFraction(clamped);
   persistPlaybackSession({ force: true });
 }
 
 els.seekTrack.addEventListener("pointerdown", (e) => {
   state.isSeeking = true;
+  els.seekTrack.classList.add("is-seeking");
   const rect = els.seekTrack.getBoundingClientRect();
-  seekToFraction((e.clientX - rect.left) / rect.width);
+  const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+  state.pendingSeekFraction = frac;
+  previewSeekFraction(frac);
 });
 
 window.addEventListener("pointermove", (e) => {
   if (!state.isSeeking) return;
   const rect = els.seekTrack.getBoundingClientRect();
-  seekToFraction((e.clientX - rect.left) / rect.width);
+  const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+  state.pendingSeekFraction = frac;
+  previewSeekFraction(frac);
 });
 
-window.addEventListener("pointerup", () => {
+const finishSeekDrag = () => {
+  if (!state.isSeeking) return;
+  const frac = state.pendingSeekFraction;
   state.isSeeking = false;
-});
+  state.pendingSeekFraction = null;
+  els.seekTrack.classList.remove("is-seeking");
+  if (frac !== null) {
+    seekToFraction(frac);
+  }
+};
+
+window.addEventListener("pointerup", finishSeekDrag);
+window.addEventListener("pointercancel", finishSeekDrag);
 
 els.seekTrack.addEventListener("keydown", (e) => {
   if (e.key === "ArrowRight") {
@@ -7206,6 +7263,7 @@ if ("mediaSession" in navigator) {
 }
 
 window.addEventListener("terminusm:tray-cmd", (e) => {
+  wakeNativeEnginePoller(false);
   const cmd = e.detail;
   if (cmd === "toggle") togglePlayPause();
   else if (cmd === "play") {
@@ -7280,12 +7338,21 @@ window.addEventListener("pagehide", () => persistPlaybackSession({ force: true, 
 window.addEventListener("beforeunload", () => persistPlaybackSession({ force: true, beacon: true }));
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
+    stopSoundMeterLoop();
+    scheduleNativeEnginePoll();
     persistPlaybackSession({ force: true, beacon: true });
   } else {
+    wakeNativeEnginePoller(true);
+    if (state.view === "settings" && state.settingsTab === "audio") {
+      startSoundMeterLoop();
+    }
     maybeAutoSync(180_000);
   }
 });
-setInterval(() => maybeAutoSync(240_000), 300_000);
+setInterval(() => {
+  if (document.hidden && isPlaybackPaused()) return;
+  maybeAutoSync(240_000);
+}, 300_000);
 
 let marqueeResizeTimer = null;
 window.addEventListener("resize", () => {

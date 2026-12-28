@@ -6,7 +6,7 @@ use rusty_opus::OpusDecoder;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_OPUS};
 use symphonia::core::errors::Error as SymphoniaError;
@@ -257,8 +257,65 @@ enum DecoderBackend {
     },
 }
 
+struct SharedMediaSource(Arc<Mutex<Box<dyn MediaSource>>>);
+
+impl Read for SharedMediaSource {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut guard = self
+            .0
+            .lock()
+            .map_err(|_| io::Error::other("media source lock poisoned"))?;
+        guard.read(buf)
+    }
+}
+
+impl Seek for SharedMediaSource {
+    fn seek(&mut self, style: SeekFrom) -> io::Result<u64> {
+        let mut guard = self
+            .0
+            .lock()
+            .map_err(|_| io::Error::other("media source lock poisoned"))?;
+        guard.seek(style)
+    }
+}
+
+impl MediaSource for SharedMediaSource {
+    fn is_seekable(&self) -> bool {
+        self.0.lock().map(|g| g.is_seekable()).unwrap_or(false)
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        self.0.lock().ok().and_then(|g| g.byte_len())
+    }
+}
+
+fn probe_format(
+    shared_source: &Arc<Mutex<Box<dyn MediaSource>>>,
+    ext_hint: Option<&str>,
+) -> Result<Box<dyn FormatReader>, String> {
+    let mss = MediaSourceStream::new(
+        Box::new(SharedMediaSource(Arc::clone(shared_source))),
+        Default::default(),
+    );
+    let mut hint = Hint::new();
+    if let Some(ext) = ext_hint {
+        hint.with_extension(ext);
+    }
+    symphonia::default::get_probe()
+        .format(
+            &hint,
+            mss,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
+        .map(|p| p.format)
+        .map_err(|e| format!("Container probe failed: {e}"))
+}
+
 pub struct AudioTrackDecoder {
     format: Box<dyn FormatReader>,
+    shared_source: Arc<Mutex<Box<dyn MediaSource>>>,
+    ext_hint: Option<String>,
     track_id: u32,
     sample_rate: u32,
     duration_sec: f64,
@@ -286,20 +343,9 @@ pub fn compute_duration_sec(
 
 impl AudioTrackDecoder {
     pub fn open(source: Box<dyn MediaSource>, ext_hint: Option<&str>) -> Result<Self, String> {
-        let mss = MediaSourceStream::new(source, Default::default());
-        let mut hint = Hint::new();
-        if let Some(ext) = ext_hint {
-            hint.with_extension(ext);
-        }
-        let probed = symphonia::default::get_probe()
-            .format(
-                &hint,
-                mss,
-                &FormatOptions::default(),
-                &MetadataOptions::default(),
-            )
-            .map_err(|e| format!("Container probe failed: {e}"))?;
-        let format = probed.format;
+        let shared_source = Arc::new(Mutex::new(source));
+        let format = probe_format(&shared_source, ext_hint)?;
+        let ext_owned = ext_hint.map(str::to_string);
 
         let track = format
             .tracks()
@@ -323,6 +369,8 @@ impl AudioTrackDecoder {
             let pre_skip = params.delay.unwrap_or(0) as usize;
             Ok(Self {
                 format,
+                shared_source,
+                ext_hint: ext_owned,
                 track_id,
                 sample_rate: 48_000,
                 duration_sec,
@@ -342,6 +390,8 @@ impl AudioTrackDecoder {
                 .map_err(|e| format!("Symphonia decoder init failed: {e}"))?;
             Ok(Self {
                 format,
+                shared_source,
+                ext_hint: ext_owned,
                 track_id,
                 sample_rate,
                 duration_sec,
@@ -474,23 +524,73 @@ impl AudioTrackDecoder {
         }
     }
 
+    fn rewind_and_reprobe(&mut self) -> Result<(), String> {
+        {
+            let mut guard = self
+                .shared_source
+                .lock()
+                .map_err(|_| "media source lock poisoned".to_string())?;
+            guard
+                .seek(SeekFrom::Start(0))
+                .map_err(|e| format!("Rewind failed: {e}"))?;
+        }
+        let fresh = probe_format(&self.shared_source, self.ext_hint.as_deref())?;
+        self.format = fresh;
+        Ok(())
+    }
+
     pub fn seek(&mut self, target_sec: f64) -> Result<f64, String> {
         let clamped = if self.duration_sec > 0.0 {
             target_sec.clamp(0.0, (self.duration_sec - 0.1).max(0.0))
         } else {
             target_sec.max(0.0)
         };
-        let secs = clamped.floor() as u64;
-        let frac = clamped - secs as f64;
-        let seek_to = || SeekTo::Time {
-            time: Time::new(secs, frac),
-            track_id: Some(self.track_id),
+
+        let actual_sec = if clamped <= 0.05 {
+            self.rewind_and_reprobe()?;
+            0.0
+        } else {
+            let secs = clamped.floor() as u64;
+            let frac = clamped - secs as f64;
+            let track_id = self.track_id;
+            let time_base = self.time_base;
+            let seek_to = || SeekTo::Time {
+                time: Time::new(secs, frac),
+                track_id: Some(track_id),
+            };
+            let calc_actual = |tb_opt: Option<symphonia::core::units::TimeBase>, ts: u64| {
+                tb_opt
+                    .map(|tb| {
+                        let t = tb.calc_time(ts);
+                        t.seconds as f64 + t.frac
+                    })
+                    .unwrap_or(clamped)
+            };
+
+            let first = self
+                .format
+                .seek(SeekMode::Accurate, seek_to())
+                .or_else(|_| self.format.seek(SeekMode::Coarse, seek_to()));
+
+            let needs_reprobe = match &first {
+                Ok(s) => calc_actual(time_base, s.actual_ts) > clamped + 1.0,
+                Err(_) => true,
+            };
+
+            if needs_reprobe {
+                // symphonia-format-mkv never clears buffered frames on backward seek and
+                // scans forward-only when clusters are empty — rewind and seek cleanly from 0.
+                self.rewind_and_reprobe()?;
+                let second = self
+                    .format
+                    .seek(SeekMode::Accurate, seek_to())
+                    .or_else(|_| self.format.seek(SeekMode::Coarse, seek_to()))
+                    .map_err(|e| format!("Seek failed: {e}"))?;
+                calc_actual(time_base, second.actual_ts)
+            } else {
+                calc_actual(time_base, first.unwrap().actual_ts)
+            }
         };
-        let seeked = self
-            .format
-            .seek(SeekMode::Accurate, seek_to())
-            .or_else(|_| self.format.seek(SeekMode::Coarse, seek_to()))
-            .map_err(|e| format!("Seek failed: {e}"))?;
 
         match &mut self.backend {
             DecoderBackend::Opus {
@@ -510,13 +610,6 @@ impl AudioTrackDecoder {
             }
         }
 
-        let actual_sec = self
-            .time_base
-            .map(|tb| {
-                let t = tb.calc_time(seeked.actual_ts);
-                t.seconds as f64 + t.frac
-            })
-            .unwrap_or(clamped);
         Ok(actual_sec)
     }
 }
@@ -719,5 +812,127 @@ mod tests {
         assert_eq!(out_frames, frame);
         assert!(decoded[..out_frames * 2].iter().all(|s| s.is_finite()));
         assert!(decoded[..out_frames * 2].iter().any(|s| s.abs() > 0.05));
+    }
+
+    fn ebml_elem(id: &[u8], body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(id.len() + 4 + body.len());
+        out.extend_from_slice(id);
+        let size_vint = 0x1000_0000u32 | (body.len() as u32);
+        out.extend_from_slice(&size_vint.to_be_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn build_webm_opus_3s() -> Vec<u8> {
+        use rusty_opus::{Application, OpusEncoder};
+
+        let mut enc = OpusEncoder::new(48_000, 2, Application::Audio).expect("opus encoder");
+        enc.bitrate_bps = 96_000;
+        let frame_samples = 960usize; // 20 ms
+        let mut pcm = vec![0.0f32; frame_samples * 2];
+        let mut pkt = vec![0u8; 1500];
+
+        let mut ebml_body = Vec::new();
+        ebml_body.extend(ebml_elem(&[0x42, 0x86], &[1])); // EBMLVersion
+        ebml_body.extend(ebml_elem(&[0x42, 0xF7], &[1])); // EBMLReadVersion
+        ebml_body.extend(ebml_elem(&[0x42, 0xF2], &[4])); // EBMLMaxIDLength
+        ebml_body.extend(ebml_elem(&[0x42, 0xF3], &[8])); // EBMLMaxSizeLength
+        ebml_body.extend(ebml_elem(&[0x42, 0x82], b"webm")); // DocType
+        ebml_body.extend(ebml_elem(&[0x42, 0x87], &[4])); // DocTypeVersion
+        ebml_body.extend(ebml_elem(&[0x42, 0x85], &[2])); // DocTypeReadVersion
+
+        let mut info_body = Vec::new();
+        info_body.extend(ebml_elem(&[0x2A, 0xD7, 0xB1], &1_000_000u32.to_be_bytes())); // 1ms
+        info_body.extend(ebml_elem(&[0x44, 0x89], &3000.0_f64.to_be_bytes())); // 3s
+
+        let mut opus_head = Vec::with_capacity(19);
+        opus_head.extend_from_slice(b"OpusHead");
+        opus_head.push(1); // version
+        opus_head.push(2); // channels
+        opus_head.extend_from_slice(&0u16.to_le_bytes()); // pre-skip
+        opus_head.extend_from_slice(&48_000u32.to_le_bytes()); // input rate
+        opus_head.extend_from_slice(&0i16.to_le_bytes()); // gain
+        opus_head.push(0); // mapping family
+
+        let mut audio_body = Vec::new();
+        audio_body.extend(ebml_elem(&[0xB5], &48_000.0_f64.to_be_bytes()));
+        audio_body.extend(ebml_elem(&[0x9F], &[2]));
+
+        let mut entry_body = Vec::new();
+        entry_body.extend(ebml_elem(&[0xD7], &[1])); // TrackNumber
+        entry_body.extend(ebml_elem(&[0x73, 0xC5], &[1])); // TrackUid
+        entry_body.extend(ebml_elem(&[0x83], &[2])); // Audio track
+        entry_body.extend(ebml_elem(&[0x86], b"A_OPUS"));
+        entry_body.extend(ebml_elem(&[0x63, 0xA2], &opus_head));
+        entry_body.extend(ebml_elem(&[0xE1], &audio_body));
+        let tracks_body = ebml_elem(&[0xAE], &entry_body);
+
+        let mut seg_body = Vec::new();
+        seg_body.extend(ebml_elem(&[0x15, 0x49, 0xA9, 0x66], &info_body));
+        seg_body.extend(ebml_elem(&[0x16, 0x54, 0xAE, 0x6B], &tracks_body));
+
+        let mut sample_idx = 0usize;
+        for cluster_ms in [0u32, 1000u32, 2000u32] {
+            let mut cl_body = Vec::new();
+            cl_body.extend(ebml_elem(&[0xE7], &cluster_ms.to_be_bytes()));
+            for rel in 0..50u16 {
+                for i in 0..frame_samples {
+                    let t = (sample_idx + i) as f64 / 48_000.0;
+                    let s = (2.0 * PI * 440.0 * t).sin() as f32 * 0.35;
+                    pcm[i * 2] = s;
+                    pcm[i * 2 + 1] = s;
+                }
+                sample_idx += frame_samples;
+                let n = enc.encode(&pcm, frame_samples, &mut pkt).expect("encode opus");
+                let mut sb = Vec::with_capacity(4 + n);
+                sb.push(0x81); // Track 1 vint
+                sb.extend_from_slice(&(rel * 20).to_be_bytes());
+                sb.push(0x80); // keyframe flag
+                sb.extend_from_slice(&pkt[..n]);
+                cl_body.extend(ebml_elem(&[0xA3], &sb));
+            }
+            seg_body.extend(ebml_elem(&[0x1F, 0x43, 0xB6, 0x75], &cl_body));
+        }
+
+        let mut out = ebml_elem(&[0x1A, 0x45, 0xDF, 0xA3], &ebml_body);
+        out.extend(ebml_elem(&[0x18, 0x53, 0x80, 0x67], &seg_body));
+        out
+    }
+
+    #[test]
+    fn webm_opus_seeks_forward_and_backward_accurately() {
+        let webm = build_webm_opus_3s();
+        let mut dec = AudioTrackDecoder::open(Box::new(Cursor::new(webm)), Some("webm"))
+            .expect("open webm opus decoder");
+        let mut pcm = Vec::new();
+
+        // Decode forward past 1.2s (60+ 20ms frames).
+        let mut total_frames = 0usize;
+        while total_frames < 65 * 960 {
+            match dec.decode_next_stereo(&mut pcm).expect("decode forward") {
+                DecodeStep::Samples(n) => total_frames += n,
+                DecodeStep::Eof => break,
+            }
+        }
+        assert!(total_frames >= 60 * 960, "expected >=1.2s decoded, got {total_frames}");
+
+        // Seek backward to 0.2s — previously symphonia-format-mkv stayed at ~1.2s+!
+        let back = dec.seek(0.2).expect("backward seek 0.2s");
+        assert!(back <= 0.35, "expected backward seek <= 0.35s, got {back}");
+        match dec.decode_next_stereo(&mut pcm).expect("decode after 0.2s seek") {
+            DecodeStep::Samples(n) => {
+                assert!(n > 0);
+                assert!(pcm.iter().all(|s| s.is_finite()));
+            }
+            DecodeStep::Eof => panic!("unexpected EOF after backward seek to 0.2s"),
+        }
+
+        // Seek backward to 0.0s — must rewind cleanly to start.
+        let start = dec.seek(0.0).expect("seek 0.0s");
+        assert!(start <= 0.05, "expected seek to start <= 0.05s, got {start}");
+        match dec.decode_next_stereo(&mut pcm).expect("decode after 0.0s seek") {
+            DecodeStep::Samples(n) => assert!(n > 0),
+            DecodeStep::Eof => panic!("unexpected EOF after seek to 0.0s"),
+        }
     }
 }

@@ -3618,10 +3618,12 @@ html.is-desktop .window-controls {
   border: 2px solid var(--accent);
   transform: translate(-50%, -50%) scale(0);
   transition: transform 130ms ease;
+  pointer-events: none;
 }
 
 .seek-track:hover .seek-thumb,
-.seek-track:focus-visible .seek-thumb {
+.seek-track:focus-visible .seek-thumb,
+.seek-track.is-seeking .seek-thumb {
   transform: translate(-50%, -50%) scale(1);
 }
 
