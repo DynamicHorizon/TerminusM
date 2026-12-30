@@ -174,7 +174,7 @@ with wave.open(r'$wavPath', 'wb') as w:
         } | ConvertTo-Json -Depth 5
         $ap = Invoke-RestMethod -Uri "$base/api/audio/auto-profile" -Method Post -ContentType "application/json" -Body $apBody
         if ([double]$ap.headroomDb -ne 0.0) { Fail "Expected auto headroomDb == 0.0, got $($ap.headroomDb)" }
-        if ([double]$ap.width -lt 1.20) { Fail "Expected open speaker width >= 1.20, got $($ap.width)" }
+        if ([double]$ap.width -lt 1.02 -or [double]$ap.width -gt 1.25) { Fail "Expected clean speaker width 1.02..1.25, got $($ap.width)" }
         if ([double]$ap.crossfeed -ne 0.0) { Fail "Expected speaker crossfeed == 0.0, got $($ap.crossfeed)" }
 
         # Mute volume during automated live engine smoke test so no audible beep interrupts the user

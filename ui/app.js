@@ -55,7 +55,7 @@ import {
   ThemeManager,
 } from "/themes.js";
 
-const APP_VERSION_LABEL = "v1.1.0-beta.5";
+const APP_VERSION_LABEL = "v1.1.0-beta.6";
 const SESSION_STORAGE_KEY = "terminusm_playback_session";
 const MAX_CLIENT_SESSION_QUEUE = 50;
 const themeManager = new ThemeManager();
@@ -354,7 +354,7 @@ function maybeReportPlayProgress(cur, dur) {
           if (typeof res.playCount === "number") {
             curTrack.playCount = res.playCount;
           }
-          refreshLibrary();
+          refreshLibrary({ preserveView: true });
         })
         .catch(() => {});
     }
@@ -479,7 +479,7 @@ async function pollNativeEngineOnce() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(nextTrack),
           })
-            .then(() => refreshLibrary())
+            .then(() => refreshLibrary({ preserveView: true }))
             .catch(() => {});
         }
       }
@@ -885,6 +885,35 @@ function refreshDspPill() {
 // ---------- Library & Auth Sync ----------
 
 function syncVisibleTrackStates() {
+  const playCountByVid = new Map();
+  const recordCount = (vid, count) => {
+    if (!vid || !Number.isFinite(count) || count <= 0) return;
+    const prev = playCountByVid.get(vid) || 0;
+    if (count > prev) playCountByVid.set(vid, count);
+  };
+  for (const t of state.library.likedSongs || []) recordCount(t.videoId, t.playCount);
+  for (const t of state.library.recentHistory || []) recordCount(t.videoId, t.playCount);
+  for (const o of state.library.offlineTracks || []) {
+    if (o?.track) recordCount(o.track.videoId, o.track.playCount);
+  }
+  document.querySelectorAll(".track-row[data-vid]").forEach((row) => {
+    const vid = row.dataset.vid;
+    const count = playCountByVid.get(vid) || 0;
+    if (count <= 0) return;
+    const titleBtn = row.querySelector(".track-title-btn");
+    if (!titleBtn) return;
+    let badge = titleBtn.querySelector(".play-count-tag");
+    const label = `${count}×`;
+    if (badge) {
+      if (badge.textContent !== label) badge.textContent = label;
+    } else {
+      badge = document.createElement("span");
+      badge.className = "play-count-tag";
+      badge.title = "Local play count";
+      badge.textContent = label;
+      titleBtn.appendChild(badge);
+    }
+  });
   document.querySelectorAll(".like-btn[data-vid]").forEach((btn) => {
     const liked = state.likedIdSet.has(btn.dataset.vid);
     btn.classList.toggle("is-liked", liked);
@@ -919,7 +948,7 @@ function syncVisibleTrackStates() {
   }
 }
 
-async function refreshLibrary() {
+async function refreshLibrary({ preserveView = false } = {}) {
   try {
     const snap = await apiFetch("/api/library");
     state.library = snap;
@@ -928,11 +957,21 @@ async function refreshLibrary() {
     updateAuthUI();
     renderRailLibrary();
     syncVisibleTrackStates();
-    if (state.drawerOpen && state.drawerTab === "now") {
+    if (!preserveView && state.drawerOpen && state.drawerTab === "now") {
       renderDrawer();
     }
+    if (preserveView) {
+      if (state.view === "history") {
+        const y = els.workspace.scrollTop;
+        renderHistory({ animate: false });
+        els.workspace.scrollTop = y;
+      }
+      return;
+    }
     if (["liked", "albums", "playlists", "history", "offline"].includes(state.view)) {
-      renderCurrentView();
+      const y = els.workspace.scrollTop;
+      await renderCurrentView({ animate: false });
+      els.workspace.scrollTop = y;
     }
   } catch (err) {
     console.warn("Library fetch failed:", err);
@@ -1722,7 +1761,7 @@ async function startQueueIndex(idx, { resumeAt = 0 } = {}) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(track),
-    }).then(() => refreshLibrary()).catch(() => {});
+    }).then(() => refreshLibrary({ preserveView: true })).catch(() => {});
     return;
   }
 
@@ -1754,7 +1793,7 @@ async function startQueueIndex(idx, { resumeAt = 0 } = {}) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(track),
-    }).then(() => refreshLibrary()).catch(() => {});
+    }).then(() => refreshLibrary({ preserveView: true })).catch(() => {});
   } catch (err) {
     if (seq !== state.playSeq || isPlayAbortError(err)) {
       return;
@@ -5523,7 +5562,7 @@ function bindCardActions(root, singleTrackLookup) {
   });
 }
 
-async function renderCurrentView() {
+async function renderCurrentView({ animate = true } = {}) {
   switch (state.view) {
     case "explore":
       await renderExplore();
@@ -5532,7 +5571,7 @@ async function renderCurrentView() {
       await renderSearch();
       break;
     case "liked":
-      renderLikedSongs();
+      renderLikedSongs({ animate });
       break;
     case "albums":
       renderSavedAlbums();
@@ -5541,10 +5580,10 @@ async function renderCurrentView() {
       renderPlaylists();
       break;
     case "history":
-      renderHistory();
+      renderHistory({ animate });
       break;
     case "offline":
-      renderOfflineView();
+      renderOfflineView({ animate });
       break;
     case "settings":
     case "sound":
@@ -6120,7 +6159,7 @@ function bindSearchFilterTabs() {
   });
 }
 
-function renderLikedSongs() {
+function renderLikedSongs({ animate = true } = {}) {
   const all = state.library.likedSongs;
   const q = state.libraryFilter.trim().toLowerCase();
   const filtered = q
@@ -6168,7 +6207,7 @@ function renderLikedSongs() {
   const filterInput = document.getElementById("liked-filter-input");
   filterInput?.addEventListener("input", (e) => {
     state.libraryFilter = e.target.value;
-    renderLikedSongs();
+    renderLikedSongs({ animate: false });
     const restored = document.getElementById("liked-filter-input");
     if (restored) {
       restored.focus();
@@ -6193,8 +6232,10 @@ function renderLikedSongs() {
   document.getElementById("liked-sync-btn")?.addEventListener("click", runSync);
 
   bindDynamicLinks(els.viewRoot, filtered);
-  animateViewEnter(els.viewRoot);
-  animateListRows(els.viewRoot.querySelectorAll(".track-row:not(.track-row-head)"));
+  if (animate) {
+    animateViewEnter(els.viewRoot);
+    animateListRows(els.viewRoot.querySelectorAll(".track-row:not(.track-row-head)"));
+  }
 }
 
 function renderSavedAlbums() {
@@ -6283,7 +6324,7 @@ function renderPlaylists() {
   animateGridCards(els.viewRoot.querySelectorAll(".media-card"));
 }
 
-function renderHistory() {
+function renderHistory({ animate = true } = {}) {
   const hist = state.library.recentHistory;
   els.viewRoot.innerHTML = `
     <section class="page-head">
@@ -6306,11 +6347,13 @@ function renderHistory() {
 
   document.getElementById("hist-play-btn")?.addEventListener("click", () => playTrackList(hist, 0));
   bindDynamicLinks(els.viewRoot, hist);
-  animateViewEnter(els.viewRoot);
-  animateListRows(els.viewRoot.querySelectorAll(".track-row:not(.track-row-head)"));
+  if (animate) {
+    animateViewEnter(els.viewRoot);
+    animateListRows(els.viewRoot.querySelectorAll(".track-row:not(.track-row-head)"));
+  }
 }
 
-function renderOfflineView() {
+function renderOfflineView({ animate = true } = {}) {
   const items = state.library.offlineTracks || [];
   const tracks = items.map((item) => ({
     ...item.track,
@@ -6412,8 +6455,10 @@ function renderOfflineView() {
 
   bindDynamicLinks(els.viewRoot, tracks);
   enhanceAnimatedSelects(els.viewRoot);
-  animateViewEnter(els.viewRoot);
-  animateListRows(els.viewRoot.querySelectorAll(".track-row:not(.track-row-head)"));
+  if (animate) {
+    animateViewEnter(els.viewRoot);
+    animateListRows(els.viewRoot.querySelectorAll(".track-row:not(.track-row-head)"));
+  }
 }
 
 async function renderAlbumDetail(browseId) {

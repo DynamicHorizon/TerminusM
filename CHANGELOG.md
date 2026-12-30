@@ -3,6 +3,17 @@
 All notable changes to **TerminusM** are documented here.
 GitHub Releases use the `### New Features`, `### Improvements`, and `### Bug Fixes` headings so the in-app updater renders structured changelogs automatically.
 
+## [1.1.0-beta.6] - 2026-12-30
+
+### Improvements
+- **Clean Mastering Rework (DSP 3.0)**: streamlined the `f64` signal path to a transparent 6-stage chain inspired by Roon/Audirvāna/Sonarworks (`Upstream Loudness → Sub-HPF/AutoEQ → Continuous Spectral Stabilizer → Cut-First Dynamic EQ → Clean Stage → Low-Volume ISO 226 & -1.0 dBTP Limiter`), eliminating stacked treble shelves, duplicate bass exciters, and fake comb-filter/reverb coloration on desktop speakers.
+- **Continuous Spectral Stabilizer (Zero Genre Lock-In)**: replaced the 16-bucket `if/else` genre classifier (`Funk · Phonk Bounce`, `Acoustic`, etc.) with smooth, cut-first tonal balancing and **Desk Acoustic Clarity** (`125–250 Hz` boundary trim for desktop speakers) so hybrid orchestral/electronic tracks never get mislocked to a wrong preset.
+- **Audio Enhancements 3.0 & Spatial Sound 3.0**: removed the redundant Dynamic EQ `10.5 kHz` air shelf, disabled synthetic Virtual Bass harmonics on headphones in `Auto` mode, eliminated the `8.5 ms / 13.7 ms` comb-filter decorrelator on speakers for razor-sharp phase-coherent imaging, and tuned headphone **Studio Nearfield** HRTF to a dry, monitor-like crossfeed.
+- **Low-Volume ISO 226**: equal-loudness compensation now stays completely transparent (`0.0 dB`) from `60%–100%` volume and engages gently only below `60%`.
+
+### Bug Fixes
+- Fixed the **track-list scroll/DOM jump** when clicking a song in **Liked Songs** / **Offline** / **Playlists** by updating local play-count badges in-place (`refreshLibrary({ preserveView: true })`) instead of re-rendering the entire view and replaying entrance animations.
+
 ## [1.1.0-beta.5] - 2026-12-28
 
 ### New Features

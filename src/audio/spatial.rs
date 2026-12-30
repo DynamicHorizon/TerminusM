@@ -263,14 +263,10 @@ pub struct SpatialSoundEngine {
     hall_combs_l: [HallComb; 2],
     hall_combs_r: [HallComb; 2],
 
-    // Speaker-safe Mid/Side stage + complementary decorrelation (never applies HRTF cross-bleed on speakers)
+    // Speaker-safe phase-coherent Mid/Side stage (zero comb-filter decorrelator).
     spk_side_hpf: SpBiquad,
-    spk_side_air: SpBiquad,
-    spk_decor_hpf: SpBiquad,
-    spk_decor_lpf: SpBiquad,
-    spk_decor_buf: FracDelayLine,
-    decor_tap_a: f64,
-    decor_tap_b: f64,
+    spk_refl_hpf_l: SpBiquad,
+    spk_refl_hpf_r: SpBiquad,
 }
 
 impl SpatialSoundEngine {
@@ -290,9 +286,9 @@ impl SpatialSoundEngine {
         surr_notch_r.set_peaking(sr, 7800.0, 2.2, -2.0);
 
         let mut concha_l = SpBiquad::identity();
-        concha_l.set_peaking(sr, 3400.0, 1.4, 1.6);
+        concha_l.set_peaking(sr, 3400.0, 1.4, 1.0);
         let mut concha_r = SpBiquad::identity();
-        concha_r.set_peaking(sr, 3400.0, 1.4, 1.6);
+        concha_r.set_peaking(sr, 3400.0, 1.4, 1.0);
 
         let mut refl_lpf_l = SpBiquad::identity();
         refl_lpf_l.set_lowpass(sr, 6500.0, 0.707);
@@ -301,13 +297,10 @@ impl SpatialSoundEngine {
 
         let mut spk_side_hpf = SpBiquad::identity();
         spk_side_hpf.set_highpass(sr, 150.0, 0.707);
-        let mut spk_side_air = SpBiquad::identity();
-        spk_side_air.set_highshelf(sr, 4000.0, 0.707, 1.2);
-        let mut spk_decor_hpf = SpBiquad::identity();
-        spk_decor_hpf.set_highpass(sr, 260.0, 0.707);
-        let mut spk_decor_lpf = SpBiquad::identity();
-        spk_decor_lpf.set_lowpass(sr, 6500.0, 0.707);
-        let max_decor = ((sr * 0.020).ceil() as usize).max(64);
+        let mut spk_refl_hpf_l = SpBiquad::identity();
+        spk_refl_hpf_l.set_highpass(sr, 260.0, 0.707);
+        let mut spk_refl_hpf_r = SpBiquad::identity();
+        spk_refl_hpf_r.set_highpass(sr, 260.0, 0.707);
 
         let ms = |v: f64| sr * v / 1000.0;
         let mut eng = Self {
@@ -354,12 +347,8 @@ impl SpatialSoundEngine {
                 HallComb::new(sr, 47.3, 0.49, 0.46),
             ],
             spk_side_hpf,
-            spk_side_air,
-            spk_decor_hpf,
-            spk_decor_lpf,
-            spk_decor_buf: FracDelayLine::new(max_decor),
-            decor_tap_a: ms(8.5),
-            decor_tap_b: ms(13.7),
+            spk_refl_hpf_l,
+            spk_refl_hpf_r,
         };
         eng.update_hrtf_filters(30.0);
         eng
@@ -389,10 +378,8 @@ impl SpatialSoundEngine {
             c.clear();
         }
         self.spk_side_hpf.reset();
-        self.spk_side_air.reset();
-        self.spk_decor_hpf.reset();
-        self.spk_decor_lpf.reset();
-        self.spk_decor_buf.clear();
+        self.spk_refl_hpf_l.reset();
+        self.spk_refl_hpf_r.reset();
     }
 
     fn update_hrtf_filters(&mut self, front_deg: f64) {
@@ -475,7 +462,7 @@ impl SpatialSoundEngine {
                 .process(self.itd_r.read_frac(self.front_itd_samples));
 
             let (front_cross_g, surr_g, refl_g, hall_g) = match self.preset {
-                RoomPreset::Nearfield => (0.28, 0.08, 0.16, 0.0),
+                RoomPreset::Nearfield => (0.24, 0.04, 0.06, 0.0),
                 RoomPreset::Cinema => (0.34, 0.18, 0.24, 0.06),
                 RoomPreset::Hall => (0.30, 0.16, 0.28, 0.18),
             };
@@ -515,32 +502,35 @@ impl SpatialSoundEngine {
                 bin_r + refl_r * refl_g + tail_r * (hall_g * 0.25),
             )
         } else {
-            // Speaker-safe phase-coherent Mid/Side stage + complementary decorrelation
-            // (keeps <150 Hz bass locked mono and decor_l + decor_r == 0 identically).
+            // Speaker-safe 100% phase-coherent Mid/Side stage (ZERO comb-filter decorrelator).
+            // Preserves <150 Hz stereo bass identically; widens >150 Hz cleanly.
             let mid = 0.5 * (l + r);
-            let side = self.spk_side_air.process(self.spk_side_hpf.process(0.5 * (l - r)));
-            let (stage_boost, refl_g, decor_g) = match (self.preset, self.is_small_speaker) {
-                (_, true) => (1.18, 0.05, 0.05),
-                (RoomPreset::Nearfield, false) => (1.24, 0.08, 0.075),
-                (RoomPreset::Cinema, false) => (1.40, 0.14, 0.11),
-                (RoomPreset::Hall, false) => (1.32, 0.20, 0.095),
+            let side_raw = 0.5 * (l - r);
+            let side_hi = self.spk_side_hpf.process(side_raw);
+            let side_lo = side_raw - side_hi;
+            let (stage_boost, refl_g) = match (self.preset, self.is_small_speaker) {
+                (RoomPreset::Nearfield, true) => (1.08, 0.0),
+                (RoomPreset::Nearfield, false) => (1.14, 0.0),
+                (RoomPreset::Cinema, true) => (1.14, 0.04),
+                (RoomPreset::Cinema, false) => (1.26, 0.10),
+                (RoomPreset::Hall, true) => (1.12, 0.06),
+                (RoomPreset::Hall, false) => (1.20, 0.16),
             };
-            let decor_in = self.spk_decor_lpf.process(self.spk_decor_hpf.process(mid));
-            self.spk_decor_buf.push(decor_in);
-            let decor = (self.spk_decor_buf.read_frac(self.decor_tap_a)
-                - self.spk_decor_buf.read_frac(self.decor_tap_b))
-                * decor_g;
-            let st_l = mid + side * stage_boost + decor;
-            let st_r = mid - side * stage_boost - decor;
-            // Send only band-limited upper mids/highs (>260 Hz) to asymmetric speaker reflections
-            // so <150 Hz sub-bass stays 100% phase-locked mono with zero low-end cancellation.
-            let refl_send_l = decor_in + side * stage_boost + decor;
-            let refl_send_r = decor_in - side * stage_boost - decor;
-            self.refl_buf_l.push(refl_send_l);
-            self.refl_buf_r.push(refl_send_r);
-            let rl = self.refl_buf_l.read_frac(self.tap_samples[1].0) * refl_g;
-            let rr = self.refl_buf_r.read_frac(self.tap_samples[2].0) * refl_g;
-            (st_l + rl, st_r + rr)
+            let side_out = side_lo + side_hi * stage_boost;
+            let st_l = mid + side_out;
+            let st_r = mid - side_out;
+            if refl_g > 0.0 {
+                // Only add subtle band-limited (>260 Hz) reflections when Cinema/Hall is explicitly chosen.
+                let send_l = self.spk_refl_hpf_l.process(st_l);
+                let send_r = self.spk_refl_hpf_r.process(st_r);
+                self.refl_buf_l.push(send_l);
+                self.refl_buf_r.push(send_r);
+                let rl = self.refl_buf_l.read_frac(self.tap_samples[1].0) * refl_g;
+                let rr = self.refl_buf_r.read_frac(self.tap_samples[2].0) * refl_g;
+                (st_l + rl, st_r + rr)
+            } else {
+                (st_l, st_r)
+            }
         };
 
         let makeup = if self.use_hrtf {
@@ -588,24 +578,35 @@ mod tests {
             "expected natural contralateral HRTF cue, got {max_r_bleed}"
         );
 
-        let mut spk = SpatialSoundEngine::new(sr as u32);
-        spk.configure("cinema_wide", 0.8, "speakers");
-        assert_eq!(spk.active_label(), "speaker_cinema");
-
-        // Mono upper-mid input should gain natural stereo decorrelation on desktop speakers
-        // while staying finite and well-balanced.
-        let mut max_side_mid = 0.0_f64;
+        let mut near_spk = SpatialSoundEngine::new(sr as u32);
+        near_spk.configure("auto", 0.8, "speakers");
+        assert_eq!(near_spk.active_label(), "speaker_stage");
+        // Default Speaker Stage must be 100% comb-filter-free (mono stays identical L == R).
+        let mut max_mono_diff = 0.0_f64;
         for i in 0..4096 {
             let x = (2.0 * PI * 1200.0 * i as f64 / sr).sin() * 0.4;
-            let (yl, yr) = spk.process(x, x);
+            let (yl, yr) = near_spk.process(x, x);
             assert!(yl.is_finite() && yr.is_finite());
             if i > 1500 {
-                max_side_mid = max_side_mid.max((yl - yr).abs());
+                max_mono_diff = max_mono_diff.max((yl - yr).abs());
             }
         }
-        assert!(max_side_mid > 0.015, "expected stereo decorrelation on mono mid, got {max_side_mid}");
+        assert!(max_mono_diff < 1e-9, "expected comb-free mono output, got diff={max_mono_diff}");
 
-        // Pure 60 Hz sub-bass stays phase-locked mono (virtually zero L-R energy).
+        // Wide >150 Hz stereo gets gentle clean expansion on default Speaker Stage.
+        let mut near_wide = SpatialSoundEngine::new(sr as u32);
+        near_wide.configure("auto", 1.0, "speakers");
+        let mut max_wide_out = 0.0_f64;
+        for i in 0..4096 {
+            let s = (2.0 * PI * 1200.0 * i as f64 / sr).sin() * 0.3;
+            let (yl, yr) = near_wide.process(s, -s);
+            if i > 2000 {
+                max_wide_out = max_wide_out.max((yl - yr).abs() * 0.5);
+            }
+        }
+        assert!(max_wide_out > 0.32, "expected clean stereo widening > 0.30, got {max_wide_out}");
+
+        // Pure 60 Hz sub-bass stays phase-locked mono on Cinema Wide speakers.
         let mut spk_sub = SpatialSoundEngine::new(sr as u32);
         spk_sub.configure("cinema_wide", 0.8, "speakers");
         let mut max_side_sub = 0.0_f64;
@@ -617,9 +618,6 @@ mod tests {
                 max_side_sub = max_side_sub.max((yl - yr).abs());
             }
         }
-        assert!(
-            max_side_sub < max_side_mid * 0.35,
-            "expected sub-bass locked mono relative to mids: sub={max_side_sub} mid={max_side_mid}"
-        );
+        assert!(max_side_sub < 0.02, "expected sub-bass locked mono on cinema speakers, got {max_side_sub}");
     }
 }

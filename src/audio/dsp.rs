@@ -12,7 +12,7 @@ pub const EQ_FREQUENCIES: [f64; 10] = [
     32.0, 64.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
 ];
 
-const TRUE_PEAK_CEILING_DB: f64 = -1.2;
+const TRUE_PEAK_CEILING_DB: f64 = -1.0;
 const TRUE_PEAK_RELEASE_SEC: f64 = 0.180;
 const MIR_FFT_SIZE: usize = 2048;
 const MIR_FLUX_BANDS: usize = 24;
@@ -1702,12 +1702,13 @@ impl RustAudioDsp {
             self.iso_high_db.set_target(0.0, self.sample_rate, tau);
             return;
         }
-        let att = clamp_f64((0.85 - self.master_volume) / 0.70, 0.0, 1.0);
+        // ISO 226 equal-loudness only engages gently below 60% volume; 60-100% stays transparent.
+        let att = clamp_f64((0.60 - self.master_volume) / 0.48, 0.0, 1.0);
         let curve = att.powf(1.35);
         self.iso_low_db
-            .set_target(4.2 * curve, self.sample_rate, tau);
+            .set_target(3.2 * curve, self.sample_rate, tau);
         self.iso_high_db
-            .set_target(2.1 * curve, self.sample_rate, tau);
+            .set_target(1.4 * curve, self.sample_rate, tau);
     }
 
     fn sync_profile_loudness_notes(&mut self, applied_lufs_db: f64) {
@@ -1796,8 +1797,8 @@ impl RustAudioDsp {
                             blended.label = prev.label.clone();
                             blended.short_label = prev.short_label.clone();
                             if let Some(first_note) = blended.notes.first_mut() {
-                                if first_note.starts_with("Character: ") {
-                                    *first_note = format!("Character: {}", prev.label);
+                                if first_note.starts_with("Tonal balance: ") {
+                                    *first_note = format!("Tonal balance: {}", prev.label);
                                 }
                             }
                         }
@@ -1982,7 +1983,13 @@ impl RustAudioDsp {
         if is_auto {
             self.sync_profile_loudness_notes(lufs_db);
         }
-        let loud_tau = if slewed { tau.max(1.4) } else { tau.max(0.65) };
+        let loud_tau = if immediate {
+            0.0005
+        } else if slewed {
+            tau.max(1.4)
+        } else {
+            tau.max(0.65)
+        };
         self.loudness_lin
             .set_target(db_to_lin(lufs_db + eq_comp_db), sr, loud_tau);
 
@@ -2168,12 +2175,13 @@ impl RustAudioDsp {
                 self.coeff_countdown -= 1;
             }
 
-            // 2. Input Trim + Sub-excursion Protection HPF
-            let (mut l, mut r) = self
-                .sub_protect_hpf
-                .process(raw_l * input_trim, raw_r * input_trim);
+            // Stage 1: Upstream Loudness Normalization + Input Trim + Sub-excursion Protection HPF
+            let (mut l, mut r) = self.sub_protect_hpf.process(
+                raw_l * loudness_lin * input_trim,
+                raw_r * loudness_lin * input_trim,
+            );
 
-            // 2b. Headphone AutoEQ Parametric Filter Bank + Preamp (click-free wet/dry crossfade)
+            // Stage 2: Headphone AutoEQ Parametric Filter Bank + Preamp (click-free wet/dry crossfade)
             if self.autoeq_count > 0 && aeq_w > 1e-5 {
                 let (mut wl, mut wr) = (l * aeq_pre, r * aeq_pre);
                 for i in 0..self.autoeq_count {
@@ -2185,28 +2193,34 @@ impl RustAudioDsp {
                 self.autoeq_count = 0;
             }
 
-            // 3. 10-band Parametric EQ
+            // Stage 3: 10-band Continuous Spectral Stabilizer + Personal Taste EQ
             for eq in &mut self.eq_filters {
                 (l, r) = eq.process(l, r);
             }
 
-            // 4. ISO 226 Dynamic Equal-Loudness Compensation
-            (l, r) = self.iso_low_shelf.process(l, r);
-            (l, r) = self.iso_high_shelf.process(l, r);
-
-            // 4b. Stage 2 Built-in Audio Enhancements 2.0 (Virtual Bass + 3-Band Dynamic EQ)
+            // Stage 4: ONE Clean Mastering Enhancer (Cut-first Dynamic EQ + speaker-only Virtual Bass)
             (l, r) = self.enhancements.process(l, r);
 
-            // 5. Phase-coherent Mid/Side Soundstage Matrix (side > 130 Hz + 3.5 kHz air shelf)
+            // Stage 5: Phase-coherent Mid/Side (preserves <130 Hz side; skipped when transparent)
             let eff_width = 1.0 + (width - 1.0) * (1.0 - 0.65 * sp_b);
-            let mid = 0.5 * (l + r);
-            let side_raw = 0.5 * (l - r);
-            let side_hp = self.side_bass_hpf.process(side_raw);
-            let side_shaped = self.side_air_shelf.process(side_hp) * eff_width;
-            let mut stage_l = mid + side_shaped;
-            let mut stage_r = mid - side_shaped;
+            let mut stage_l = l;
+            let mut stage_r = r;
+            if (eff_width - 1.0).abs() > 1e-4 || self.side_air_db.current.abs() > 1e-3 {
+                let mid = 0.5 * (l + r);
+                let side_raw = 0.5 * (l - r);
+                let side_hi_in = self.side_bass_hpf.process(side_raw);
+                let side_lo = side_raw - side_hi_in;
+                let side_hi = if self.side_air_db.current.abs() > 1e-3 {
+                    self.side_air_shelf.process(side_hi_in)
+                } else {
+                    side_hi_in
+                };
+                let side_out = side_lo + side_hi * eff_width;
+                stage_l = mid + side_out;
+                stage_r = mid - side_out;
+            }
 
-            // 6. Parallel Sub-Harmonic Exciter (crossfaded gently when Virtual Bass is active)
+            // Optional Manual-mode legacy stages (all 0.0 / bypassed in Auto & Reference)
             let legacy_sub = sub_punch * (1.0 - 0.65 * enh_b);
             if legacy_sub > 0.001 {
                 let (sl, sr) = self.sub_exc_lpf.process(l, r);
@@ -2218,7 +2232,6 @@ impl RustAudioDsp {
                 stage_r += br * g;
             }
 
-            // 7. Parallel High-Frequency Air & Silk Harmonic Exciter
             if air_silk > 0.001 {
                 let (hl, hr) = self.air_exc_hpf.process(l, r);
                 let g = air_silk * 0.18;
@@ -2226,33 +2239,41 @@ impl RustAudioDsp {
                 stage_r += (1.25 * hr).tanh() * 0.78 * g;
             }
 
-            // 8. Legacy Bauer Crossfeed & BinauralRoom crossfade down smoothly when Spatial 3D runs
             let eff_cf = crossfeed * (1.0 - 0.88 * sp_b);
-            let direct_cf = 1.0 - eff_cf * 0.30;
-            let cross_cf = eff_cf * 0.42;
-            let cfl = self
-                .cf_delay_l
-                .push_read(self.cf_lpf_l.process(stage_l), self.cf_delay_samples);
-            let cfr = self
-                .cf_delay_r
-                .push_read(self.cf_lpf_r.process(stage_r), self.cf_delay_samples);
-            let cf_l = stage_l * direct_cf + cfr * cross_cf;
-            let cf_r = stage_r * direct_cf + cfl * cross_cf;
+            let (cf_l, cf_r) = if eff_cf > 1e-4 {
+                let direct_cf = 1.0 - eff_cf * 0.30;
+                let cross_cf = eff_cf * 0.42;
+                let cfl = self
+                    .cf_delay_l
+                    .push_read(self.cf_lpf_l.process(stage_l), self.cf_delay_samples);
+                let cfr = self
+                    .cf_delay_r
+                    .push_read(self.cf_lpf_r.process(stage_r), self.cf_delay_samples);
+                (stage_l * direct_cf + cfr * cross_cf, stage_r * direct_cf + cfl * cross_cf)
+            } else {
+                (stage_l, stage_r)
+            };
 
-            // 9. Legacy Early Reflections (avoid double-reverb when Spatial 3D engine runs)
             let eff_amb = ambience * (1.0 - 0.85 * sp_b);
-            let (wet_l, wet_r) = self.room.process(cf_l, cf_r, pre_delay_ms);
-            let dry_g = 1.0 - eff_amb * 0.24;
-            let wet_g = eff_amb * 0.50;
-            let room_l = cf_l * dry_g + wet_l * wet_g;
-            let room_r = cf_r * dry_g + wet_r * wet_g;
+            let (room_l, room_r) = if eff_amb > 1e-4 {
+                let (wet_l, wet_r) = self.room.process(cf_l, cf_r, pre_delay_ms);
+                let dry_g = 1.0 - eff_amb * 0.24;
+                let wet_g = eff_amb * 0.50;
+                (cf_l * dry_g + wet_l * wet_g, cf_r * dry_g + wet_r * wet_g)
+            } else {
+                (cf_l, cf_r)
+            };
 
-            // 9b. Stage 3 Built-in 3D Spatial Sound Engine (HRTF binaural on headphones / speaker-safe stage)
-            let (sp_l, sp_r) = self.spatial3d.process(room_l, room_r);
-            let mix_l = sp_l * loudness_lin;
-            let mix_r = sp_r * loudness_lin;
+            // Stage 5b: Clean Spatial Sound 3.0 (dry HRTF crossfeed / comb-free speaker stage)
+            let (mut mix_l, mut mix_r) = self.spatial3d.process(room_l, room_r);
 
-            // 10. 4x Oversampled True-Peak Limiter (-1.2 dBTP) -> Preamp -> Spectrum -> Master Vol
+            // Stage 6: Low-volume ISO 226 compensation (bypassed cleanly >= 60% volume)
+            if self.iso_low_db.current.abs() > 1e-3 || self.iso_high_db.current.abs() > 1e-3 {
+                (mix_l, mix_r) = self.iso_low_shelf.process(mix_l, mix_r);
+                (mix_l, mix_r) = self.iso_high_shelf.process(mix_l, mix_r);
+            }
+
+            // Final: 4x Oversampled True-Peak Limiter (-1.0 dBTP) -> Preamp -> Spectrum -> Master Vol
             let (lim_l, lim_r) = self.limiter.process(mix_l, mix_r, bypassed);
             let out_l = (lim_l * dsp_out_g + raw_l * bypass_g) * preamp_lin;
             let out_r = (lim_r * dsp_out_g + raw_r * bypass_g) * preamp_lin;
@@ -2685,5 +2706,43 @@ mod tests {
             .find(|n| n.starts_with("Loudness match:"))
             .expect("loudness match note present");
         assert_eq!(note, &format!("Loudness match: {:+.1} dB", expected));
+    }
+
+    #[test]
+    fn iso_226_is_transparent_at_normal_volume_and_active_at_quiet_volume() {
+        let mut dsp = RustAudioDsp::new(48_000, "speakers");
+        dsp.set_master_volume(0.85, false);
+        assert_eq!(dsp.iso_low_db.target, 0.0);
+        assert_eq!(dsp.iso_high_db.target, 0.0);
+
+        dsp.set_master_volume(0.60, false);
+        assert_eq!(dsp.iso_low_db.target, 0.0);
+        assert_eq!(dsp.iso_high_db.target, 0.0);
+
+        dsp.set_master_volume(0.25, false);
+        assert!(dsp.iso_low_db.target > 1.5, "low={}", dsp.iso_low_db.target);
+        assert!(dsp.iso_high_db.target > 0.6, "high={}", dsp.iso_high_db.target);
+    }
+
+    #[test]
+    fn upstream_loudness_match_attenuates_hot_signal_before_limiter() {
+        let mut dsp = RustAudioDsp::new(48_000, "headphones");
+        let cfg = EngineDspConfig {
+            spatial_mode: "direct".to_string(),
+            normalize_loudness: true,
+            dynamic_loudness: false,
+            ..Default::default()
+        };
+        dsp.set_config(cfg);
+        dsp.set_master_volume(1.0, false);
+        dsp.notify_track(Some("Hot".to_string()), None, Some(8.0));
+        dsp.apply_targets(true, 0.0005);
+
+        let mut buf = sine_stereo(1000.0, 48_000.0, 2048, 0.8);
+        dsp.process_interleaved(&mut buf);
+        let peak = buf[1024..].iter().fold(0.0_f32, |m, &s| m.max(s.abs()));
+        let (_, red_db) = dsp.take_meter();
+        assert!(peak < 0.55, "expected upstream -5.2 dB attenuation, got peak={peak}");
+        assert!(red_db > -0.1, "expected limiter unengaged after upstream match, got red_db={red_db}");
     }
 }
