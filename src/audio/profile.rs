@@ -49,6 +49,7 @@ fn resolve_taste_biases(taste: &PersonalTasteProfile) -> (f64, f64, f64, f64) {
 
 /// Purely descriptive tonal-balance readout for UI telemetry.
 /// Never drives discrete genre presets or step jumps in DSP processing.
+/// Scores each axis by margin above its threshold so declaration order never biases the label.
 fn describe_tonal_balance(
     sub_bass: f64,
     vocal_focus: f64,
@@ -58,20 +59,34 @@ fn describe_tonal_balance(
     darkness: f64,
     _stereo: f64,
 ) -> (&'static str, &'static str, &'static str) {
-    if sub_bass >= 0.54 {
-        ("tonal_deep", "Deep Bass · Rich", "DEEP RICH")
-    } else if vocal_focus >= 0.62 {
-        ("tonal_vocal", "Vocal · Clear", "VOCAL CLEAR")
-    } else if dynamics >= 0.54 {
-        ("tonal_dynamic", "Open · Dynamic", "OPEN DYNAMIC")
-    } else if darkness >= 0.48 && brightness < 0.28 {
-        ("tonal_warm", "Warm · Smooth", "WARM SMOOTH")
-    } else if brightness >= 0.54 {
-        ("tonal_bright", "Crisp · Detailed", "CRISP AIR")
-    } else if energy >= 0.48 && dynamics < 0.46 {
-        ("tonal_punchy", "Punchy · Tight", "PUNCHY TIGHT")
-    } else {
-        ("tonal_balanced", "Balanced · Natural", "BALANCED")
+    let candidates = [
+        ("tonal_deep", "Deep Bass · Rich", "DEEP RICH", sub_bass - 0.54),
+        ("tonal_vocal", "Vocal · Clear", "VOCAL CLEAR", vocal_focus - 0.60),
+        ("tonal_dynamic", "Open · Dynamic", "OPEN DYNAMIC", dynamics - 0.54),
+        (
+            "tonal_warm",
+            "Warm · Smooth",
+            "WARM SMOOTH",
+            if brightness < 0.30 { darkness - 0.48 } else { -1.0 },
+        ),
+        ("tonal_bright", "Crisp · Detailed", "CRISP AIR", brightness - 0.54),
+        (
+            "tonal_punchy",
+            "Punchy · Tight",
+            "PUNCHY TIGHT",
+            if dynamics < 0.46 { energy - 0.48 } else { -1.0 },
+        ),
+    ];
+
+    let mut best: Option<(&'static str, &'static str, &'static str, f64)> = None;
+    for cand in candidates {
+        if cand.3 >= 0.0 && best.map(|b| cand.3 > b.3).unwrap_or(true) {
+            best = Some(cand);
+        }
+    }
+    match best {
+        Some((id, label, short, _)) => (id, label, short),
+        None => ("tonal_balanced", "Balanced · Natural", "BALANCED"),
     }
 }
 
@@ -531,5 +546,19 @@ mod tests {
         let p_warm = compute_auto_dsp_profile(&warm_req, "headphones");
         let p_vivid = compute_auto_dsp_profile(&vivid_req, "headphones");
         assert!(p_vivid.eq_gains[9] > p_warm.eq_gains[9] + 1.4);
+    }
+
+    #[test]
+    fn tonal_label_picks_strongest_axis_regardless_of_order() {
+        use super::describe_tonal_balance;
+        // High vocal (+0.25 margin) beats barely-threshold bass (+0.01 margin).
+        let (id_vox, lbl_vox, _) = describe_tonal_balance(0.55, 0.85, 0.40, 0.30, 0.25, 0.20, 0.30);
+        assert_eq!((id_vox, lbl_vox), ("tonal_vocal", "Vocal · Clear"));
+        // High punchy energy (+0.37 margin) beats barely-threshold brightness (+0.01 margin).
+        let (id_p, lbl_p, _) = describe_tonal_balance(0.35, 0.30, 0.30, 0.85, 0.55, 0.15, 0.40);
+        assert_eq!((id_p, lbl_p), ("tonal_punchy", "Punchy · Tight"));
+        // Below all thresholds falls back to Balanced · Natural.
+        let (id_b, lbl_b, _) = describe_tonal_balance(0.40, 0.40, 0.40, 0.40, 0.40, 0.30, 0.35);
+        assert_eq!((id_b, lbl_b), ("tonal_balanced", "Balanced · Natural"));
     }
 }

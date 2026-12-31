@@ -56,7 +56,7 @@ import {
   ThemeManager,
 } from "/themes.js";
 
-const APP_VERSION_LABEL = "v1.1.0-beta.7";
+const APP_VERSION_LABEL = "v1.1.0";
 const SESSION_STORAGE_KEY = "terminusm_playback_session";
 const MAX_CLIENT_SESSION_QUEUE = 50;
 const themeManager = new ThemeManager();
@@ -1319,6 +1319,7 @@ function updateNowPlayingUI(track) {
   };
 
   els.npArtist.innerHTML = renderArtistLinks(track.artists);
+  bindDynamicLinks(els.npArtist, []);
   if (els.npPlaysPill) {
     const gp = track.globalPlays || state.currentAudioMeta?.globalPlays || "";
     els.npPlaysPill.textContent = gp;
@@ -2711,6 +2712,60 @@ function renderAutoSigBarsHtml(sig) {
     .join("");
 }
 
+function resolveAnalysisBadgeInfo(profile) {
+  const conf = Number(profile?.confidence || 0);
+  if (conf < 0.62) {
+    return {
+      locked: false,
+      text: "CALIBRATING…",
+      title: "Measuring real-time loudness and spectral balance…",
+    };
+  }
+  const src = dsp.nativeTelemetry?.prescanSource;
+  if (src === "cache") {
+    return {
+      locked: true,
+      text: "CACHED",
+      title: "BS.1770-4 loudness & acoustic profile loaded from local SQLite cache.",
+    };
+  }
+  if (src === "prescan") {
+    return {
+      locked: true,
+      text: "PRE-SCANNED",
+      title: "Track pre-scanned with BS.1770-4 loudness & spectral analysis.",
+    };
+  }
+  return {
+    locked: true,
+    text: "LIVE",
+    title: "Continuous real-time spectral adaptation active.",
+  };
+}
+
+function formatAutoNotesLine(profile, isAuto) {
+  const parts = [];
+  if (dsp.nativeTelemetry?.statusNote && isNativeEngine()) {
+    parts.push(dsp.nativeTelemetry.statusNote);
+  }
+  if (isNativeEngine() && dsp.nativeTelemetry?.apoYieldActive) {
+    if (dsp.nativeTelemetry.apoYieldReason) {
+      parts.push(dsp.nativeTelemetry.apoYieldReason);
+    }
+    const loudNote = profile?.notes?.find((n) => n.startsWith("Loudness match:"));
+    if (loudNote) parts.push(loudNote);
+    return parts.join(" · ");
+  }
+  if (profile?.notes?.length) {
+    parts.push(...profile.notes);
+  }
+  return parts.length
+    ? parts.join(" · ")
+    : isAuto
+      ? "Play any track for continuous spectral, stage, and hardware adaptation."
+      : "Switch back to Smart Studio (Auto) for automatic per-track tuning.";
+}
+
 function resolvePathBadgeInfo() {
   if (!isNativeEngine()) return null;
   const t = dsp.nativeTelemetry || {};
@@ -3072,10 +3127,10 @@ function updateAutoSoundSlots(profile) {
     const showConf = isAuto && hasActiveTrack;
     confEl.hidden = !showConf;
     if (showConf) {
-      const conf = Number(profile?.confidence || 0);
-      const locked = conf >= 0.62;
-      confEl.classList.toggle("is-locked", locked);
-      confEl.textContent = locked ? `${Math.round(conf * 100)}% LOCK` : "CALIBRATING…";
+      const badge = resolveAnalysisBadgeInfo(profile);
+      confEl.classList.toggle("is-locked", badge.locked);
+      confEl.textContent = badge.text;
+      confEl.title = badge.title;
     }
   }
   if (outEl) outEl.textContent = resolveCurrentOutputLabel();
@@ -3141,18 +3196,7 @@ function updateAutoSoundSlots(profile) {
     sigEl.innerHTML = renderAutoSigBarsHtml(profile?.signature || null);
   }
   if (notesEl) {
-    const parts = [];
-    if (dsp.nativeTelemetry?.statusNote && isNativeEngine()) {
-      parts.push(dsp.nativeTelemetry.statusNote);
-    }
-    if (profile?.notes?.length) {
-      parts.push(...profile.notes);
-    }
-    notesEl.textContent = parts.length
-      ? parts.join(" · ")
-      : isAuto
-        ? "Play any track for continuous spectral, stage, and hardware adaptation."
-        : "Switch back to Smart Studio (Auto) for automatic per-track tuning.";
+    notesEl.textContent = formatAutoNotesLine(profile, isAuto);
   }
   updateSoundHeadroomCell();
   if (isAuto && profile) {
@@ -3576,10 +3620,11 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
   const isAuto = cfg.spatialMode === "auto" && !cfg.bypassed;
   const autoP = dsp.activeAutoProfile;
   const hasActiveTrack = Boolean(dsp.currentTrackMeta.videoId || nativeState.videoId);
-  const autoConf = Number(autoP?.confidence || 0);
+  const autoBadge = resolveAnalysisBadgeInfo(autoP);
   const showConf = isAuto && hasActiveTrack;
-  const confLocked = autoConf >= 0.62;
-  const confText = confLocked ? `${Math.round(autoConf * 100)}% LOCK` : "CALIBRATING…";
+  const confLocked = autoBadge.locked;
+  const confText = autoBadge.text;
+  const confTitle = autoBadge.title;
   const activeGains = dsp.getActiveEqGains();
   const activeWidth = isAuto && autoP ? autoP.width : cfg.width;
   const activeSub = isAuto && autoP ? autoP.subPunch : (cfg.subPunch || 0);
@@ -3670,7 +3715,7 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
             <div class="auto-badge-row">
               <span class="auto-mode-pill ${isAuto || isRefStyle ? "is-active" : ""}" id="auto-mode-pill">${isRefStyle && !cfg.bypassed ? "REFERENCE" : isAuto ? "SMART AUTO" : "MANUAL"}</span>
               <span class="auto-arch-badge" id="auto-arch-badge">${esc(archText)}</span>
-              <span class="auto-conf-badge ${confLocked ? "is-locked" : ""}" id="auto-conf-badge"${showConf ? "" : " hidden"}>${esc(confText)}</span>
+              <span class="auto-conf-badge ${confLocked ? "is-locked" : ""}" id="auto-conf-badge"${showConf ? ` title="${esc(confTitle)}"` : " hidden"}>${esc(confText)}</span>
               <span class="auto-output-badge" id="auto-output-badge">${esc(resolveCurrentOutputLabel())}</span>
               <span class="auto-path-badge ${pathBadge ? pathBadge.cls : ""}" id="auto-path-badge"${pathBadge ? ` title="${esc(pathBadge.title)}"` : " hidden"}>${pathBadge ? esc(pathBadge.text) : ""}</span>
             </div>
@@ -3706,13 +3751,7 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
               ${renderAutoSigBarsHtml(autoP?.signature || null)}
             </div>
             <div class="sound-diag-notes">
-              <p class="sound-helper-note" id="auto-notes-line" style="margin:0">${esc(
-                autoP?.notes?.length
-                  ? autoP.notes.join(" · ")
-                  : isAuto
-                    ? "Play any track for continuous spectral, stage, and hardware adaptation."
-                    : "Switch back to Smart Studio (Auto) for automatic per-track tuning."
-              )}</p>
+              <p class="sound-helper-note" id="auto-notes-line" style="margin:0">${esc(formatAutoNotesLine(autoP, isAuto))}</p>
               <span class="dsp-mono-val sound-diag-dyneq" id="dsp-dyneq-readout">${esc(formatDynEqReadout())}</span>
             </div>
             <div class="signal-telemetry-bar" aria-label="Live audio telemetry">
@@ -4723,6 +4762,12 @@ function pollUpdateInstallStatus() {
   }, 350);
 }
 
+function formatShortAppVersion() {
+  const raw = String(state.appInfo?.version || APP_VERSION_LABEL || "1.1.0").replace(/^v/i, "");
+  const parts = raw.split(".");
+  return parts.length >= 2 ? `v${parts[0]}.${parts[1]}` : "v1.1";
+}
+
 function syncSettingsUpdateBadge(checkRes) {
   if (!els.navSettingsBadge) return;
   if (checkRes?.status === "update_available" && checkRes.latestVersion) {
@@ -4730,7 +4775,7 @@ function syncSettingsUpdateBadge(checkRes) {
     els.navSettingsBadge.classList.add("is-update");
     els.navSettingsBadge.title = `Update available: v${checkRes.latestVersion}`;
   } else {
-    els.navSettingsBadge.textContent = "v1.0";
+    els.navSettingsBadge.textContent = formatShortAppVersion();
     els.navSettingsBadge.classList.remove("is-update");
     els.navSettingsBadge.title = "";
   }
@@ -4740,6 +4785,7 @@ async function maybeAutoCheckUpdatesOnStartup() {
   try {
     if (!state.appInfo) {
       state.appInfo = await apiFetch("/api/app/info");
+      syncSettingsUpdateBadge(state.updateCheckState?.result || null);
     }
     if (!state.appInfo?.autoCheckUpdates) return;
     const res = await apiFetch("/api/app/check-update", {
@@ -6645,7 +6691,10 @@ async function renderAlbumDetail(browseId) {
       </section>
       ${renderTrackTable(album.tracks, false)}`;
 
-    document.getElementById("detail-back-btn")?.addEventListener("click", () => navigate("explore"));
+    document.getElementById("detail-back-btn")?.addEventListener("click", () => {
+      if (state.historyIndex > 0) goHistory(-1);
+      else navigate("explore");
+    });
     document.getElementById("album-play-all")?.addEventListener("click", () => {
       playTrackList(album.tracks, 0, album.playlistId);
     });
@@ -6708,7 +6757,10 @@ async function renderArtistDetail(browseId) {
           : ""
       }`;
 
-    document.getElementById("artist-back-btn")?.addEventListener("click", () => navigate("explore"));
+    document.getElementById("artist-back-btn")?.addEventListener("click", () => {
+      if (state.historyIndex > 0) goHistory(-1);
+      else navigate("explore");
+    });
     document.getElementById("artist-play-top")?.addEventListener("click", () => {
       playTrackList(artist.topSongs, 0);
     });
@@ -6747,7 +6799,10 @@ async function renderPlaylistDetail(browseId) {
       </section>
       ${renderTrackTable(pl.tracks)}`;
 
-    document.getElementById("pl-back-btn")?.addEventListener("click", () => navigate("playlists"));
+    document.getElementById("pl-back-btn")?.addEventListener("click", () => {
+      if (state.historyIndex > 0) goHistory(-1);
+      else navigate("playlists");
+    });
     document.getElementById("pl-play-all")?.addEventListener("click", () => {
       playTrackList(pl.tracks, 0, pl.playlistId);
     });
