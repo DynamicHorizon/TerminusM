@@ -3,6 +3,18 @@
 All notable changes to **TerminusM** are documented here.
 GitHub Releases use the `### New Features`, `### Improvements`, and `### Bug Fixes` headings so the in-app updater renders structured changelogs automatically.
 
+## [1.1.0-beta.7] - 2026-12-31
+
+### New Features
+- **Windows Driver & APO Inspector + Smart Auto-Yield**: automatically reads endpoint `FxProperties` (`SFX`/`MFX`/`EFX`), `Disable_SysFx`, and `IAudioEffectsManager` effect GUIDs to detect active **DTS**, **Dolby**, **Harman Kardon**, **Nahimic**, **MaxxAudio**, **Sonarworks**, **Equalizer APO**, **Windows Sonic**, and **Realtek** APOs; when active (including `EFX` APOs that still run in WASAPI RAW mode), TerminusM automatically yields overlapping Spatial and/or EQ stages while keeping BS.1770-4 loudness normalization and the `-1.0 dBTP` True-Peak Limiter active for clean, clipping-free headroom, with live `DTS · AUTO-YIELD` / `YIELDED TO …` indicators and an **Auto-Coexist** toggle in **Settings → Sound**.
+- **Digital Hardware Recognition & Per-Device Audio Profiles**: extracts endpoint IDs, transport type (`USB` / `Bluetooth` / `HDMI` / `Analog`), hardware vendor, and USB `VID/PID` (correctly classifying USB-C DAC dongles & DSP IEMs such as Moondrop Dawn Pro, FiiO KA/BTR, and Apple USB-C as headphones), automatically saves and restores DSP/AutoEQ settings per output device, and reopens WASAPI live when hot-plugging devices or toggling Windows Audio Enhancements.
+
+### Improvements
+- **Full-Row Track Click & Dock Stage Toggle with Tactile Motion**: clicking anywhere on a track row or quick-pick item starts playback with a crisp Anime.js press-rebound animation (`animateTrackRowPress`), and clicking any blank area of the bottom Now Playing dock toggles the full-screen **Stage** view without having to aim at the thumbnail.
+
+### Bug Fixes
+- Fixed the **Stage vs Side Panel / Up Next** overlap and double active-dot indicator when switching between the Stage overlay and the right-hand drawer; closing Stage now restores the previously open drawer cleanly.
+
 ## [1.1.0-beta.6] - 2026-12-30
 
 ### Improvements

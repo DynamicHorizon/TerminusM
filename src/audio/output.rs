@@ -1,9 +1,86 @@
-use crate::audio::device::detect_default_output_device;
+use crate::audio::device::{
+    detect_default_output_device, is_spatial_apo_vendor, is_tuning_oem_apo_vendor,
+};
+use crate::models::OutputDeviceInfo;
 use ringbuf::traits::Consumer;
 use ringbuf::HeapCons;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
+#[cfg(windows)]
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExternalApoState {
+    pub active: bool,
+    pub yield_spatial: bool,
+    pub yield_eq: bool,
+    pub primary_vendor: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct WindowsEffectsReport {
+    pub active_count: usize,
+    pub has_spatial: bool,
+    pub has_eq: bool,
+    pub has_dynamics: bool,
+    pub effect_types: Vec<String>,
+}
+
+/// Pure decision function for Smart APO Auto-Yield so TerminusM never double-processes
+/// active Windows spatial or OEM tuning APOs while preserving BS.1770-4 headroom protection.
+pub fn compute_external_apo_yield(
+    active_mode: &str,
+    raw_stream_active: bool,
+    dev_info: &OutputDeviceInfo,
+    fx: &WindowsEffectsReport,
+) -> ExternalApoState {
+    if active_mode == "exclusive" {
+        return ExternalApoState::default();
+    }
+    if !dev_info.sysfx_enabled && fx.active_count == 0 {
+        return ExternalApoState::default();
+    }
+    if raw_stream_active
+        && fx.active_count == 0
+        && !(dev_info.sysfx_enabled && dev_info.has_efx_oem_apo)
+    {
+        return ExternalApoState::default();
+    }
+
+    let primary_vendor = dev_info
+        .apo_vendors
+        .iter()
+        .find(|v| is_tuning_oem_apo_vendor(v))
+        .or_else(|| dev_info.apo_vendors.first())
+        .cloned()
+        .unwrap_or_else(|| "Windows Audio FX".to_string());
+
+    let yield_spatial = fx.has_spatial || is_spatial_apo_vendor(&primary_vendor);
+    let yield_eq = fx.has_eq || is_tuning_oem_apo_vendor(&primary_vendor);
+    let active = yield_spatial || yield_eq;
+    if !active {
+        return ExternalApoState::default();
+    }
+
+    let yielded_part = match (yield_spatial, yield_eq) {
+        (true, true) => "Spatial & EQ yielded",
+        (true, false) => "Spatial yielded",
+        (false, true) => "EQ & Enhancements yielded",
+        (false, false) => "",
+    };
+    let reason = format!(
+        "{primary_vendor} APO active — {yielded_part}; BS.1770-4 Loudness + True-Peak Limiter active for clean headroom."
+    );
+    ExternalApoState {
+        active,
+        yield_spatial,
+        yield_eq,
+        primary_vendor: Some(primary_vendor),
+        reason: Some(reason),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WasapiMode {
@@ -40,6 +117,13 @@ pub struct WasapiOutputStatus {
     pub raw_stream_requested: bool,
     pub raw_stream_active: bool,
     pub windows_effects_active: usize,
+    pub endpoint_id: String,
+    pub connection_type: String,
+    pub hardware_vendor: Option<String>,
+    pub apo_vendors: Vec<String>,
+    pub sysfx_enabled: bool,
+    pub windows_effect_types: Vec<String>,
+    pub external_apo: ExternalApoState,
     pub fallback_note: Option<String>,
 }
 
@@ -57,6 +141,13 @@ impl Default for WasapiOutputStatus {
             raw_stream_requested: true,
             raw_stream_active: false,
             windows_effects_active: 0,
+            endpoint_id: info.endpoint_id,
+            connection_type: info.connection_type,
+            hardware_vendor: info.hardware_vendor,
+            apo_vendors: info.apo_vendors,
+            sysfx_enabled: info.sysfx_enabled,
+            windows_effect_types: Vec::new(),
+            external_apo: ExternalApoState::default(),
             fallback_note: None,
         }
     }
@@ -357,6 +448,13 @@ fn open_wasapi_client(
                             raw_stream_requested: want_raw,
                             raw_stream_active: true,
                             windows_effects_active: 0,
+                            endpoint_id: dev_info.endpoint_id,
+                            connection_type: dev_info.connection_type,
+                            hardware_vendor: dev_info.hardware_vendor,
+                            apo_vendors: dev_info.apo_vendors,
+                            sysfx_enabled: dev_info.sysfx_enabled,
+                            windows_effect_types: Vec::new(),
+                            external_apo: ExternalApoState::default(),
                             fallback_note: None,
                         };
                         return Ok((client, render, ev, pcm_fmt, status));
@@ -385,17 +483,77 @@ fn open_wasapi_client(
 }
 
 #[cfg(windows)]
-fn count_active_windows_effects(client: &wasapi::AudioClient) -> usize {
-    client
+fn inspect_active_windows_effects(client: &wasapi::AudioClient) -> WindowsEffectsReport {
+    use wasapi::GUID;
+    use windows::Win32::Media::Audio::AUDIO_EFFECT_STATE_ON;
+
+    const FX_EQUALIZER: GUID = GUID::from_u128(0x6f64adc3_8211_11e2_8c70_2c27d7f001fa);
+    const FX_LOUDNESS_EQ: GUID = GUID::from_u128(0x6f64adc4_8211_11e2_8c70_2c27d7f001fa);
+    const FX_BASS_BOOST: GUID = GUID::from_u128(0x6f64adc5_8211_11e2_8c70_2c27d7f001fa);
+    const FX_VIRTUAL_SURROUND: GUID = GUID::from_u128(0x6f64adc6_8211_11e2_8c70_2c27d7f001fa);
+    const FX_VIRTUAL_HEADPHONES: GUID = GUID::from_u128(0x6f64adc7_8211_11e2_8c70_2c27d7f001fa);
+    const FX_SPEAKER_FILL: GUID = GUID::from_u128(0x6f64adc8_8211_11e2_8c70_2c27d7f001fa);
+    const FX_ROOM_CORRECTION: GUID = GUID::from_u128(0x6f64adc9_8211_11e2_8c70_2c27d7f001fa);
+    const FX_BASS_MGMT: GUID = GUID::from_u128(0x6f64adca_8211_11e2_8c70_2c27d7f001fa);
+    const FX_ENV_EFFECTS: GUID = GUID::from_u128(0x6f64adcb_8211_11e2_8c70_2c27d7f001fa);
+    const FX_SPEAKER_COMP: GUID = GUID::from_u128(0x6f64adcd_8211_11e2_8c70_2c27d7f001fa);
+    const FX_DRC: GUID = GUID::from_u128(0x6f64adce_8211_11e2_8c70_2c27d7f001fa);
+
+    let mut report = WindowsEffectsReport::default();
+    let Some(list) = client
         .get_audio_effects_manager()
         .ok()
         .and_then(|mgr| mgr.get_audio_effects().ok().flatten())
-        .map(|list| {
-            list.iter()
-                .filter(|e| e.state.0 == windows::Win32::Media::Audio::AUDIO_EFFECT_STATE_ON.0)
-                .count()
-        })
-        .unwrap_or(0)
+    else {
+        return report;
+    };
+
+    for eff in list {
+        if eff.state.0 != AUDIO_EFFECT_STATE_ON.0 {
+            continue;
+        }
+        report.active_count += 1;
+        let label = if eff.id == FX_EQUALIZER {
+            report.has_eq = true;
+            "Equalizer"
+        } else if eff.id == FX_LOUDNESS_EQ {
+            report.has_dynamics = true;
+            "Loudness Equalizer"
+        } else if eff.id == FX_BASS_BOOST {
+            report.has_eq = true;
+            "Bass Boost"
+        } else if eff.id == FX_VIRTUAL_SURROUND {
+            report.has_spatial = true;
+            "Virtual Surround"
+        } else if eff.id == FX_VIRTUAL_HEADPHONES {
+            report.has_spatial = true;
+            "Virtual Headphones"
+        } else if eff.id == FX_SPEAKER_FILL {
+            report.has_spatial = true;
+            "Speaker Fill"
+        } else if eff.id == FX_ROOM_CORRECTION {
+            report.has_eq = true;
+            "Room Correction"
+        } else if eff.id == FX_BASS_MGMT {
+            report.has_eq = true;
+            "Bass Management"
+        } else if eff.id == FX_ENV_EFFECTS {
+            report.has_spatial = true;
+            "Environmental Effects"
+        } else if eff.id == FX_SPEAKER_COMP {
+            report.has_eq = true;
+            "Speaker Compensation"
+        } else if eff.id == FX_DRC {
+            report.has_dynamics = true;
+            "Dynamic Range Compression"
+        } else {
+            "OEM Effect"
+        };
+        if !report.effect_types.iter().any(|s| s == label) {
+            report.effect_types.push(label.to_string());
+        }
+    }
+    report
 }
 
 #[cfg(windows)]
@@ -475,7 +633,8 @@ fn open_wasapi_shared(
         init_res.map_err(|e| format!("Shared init: {e}"))?;
     }
 
-    let windows_effects_active = count_active_windows_effects(&client);
+    let fx_report = inspect_active_windows_effects(&client);
+    let external_apo = compute_external_apo_yield("shared", raw_active, &dev_info, &fx_report);
     let ev = client
         .set_get_eventhandle()
         .map_err(|e| format!("Event handle: {e}"))?;
@@ -492,7 +651,14 @@ fn open_wasapi_shared(
         form_factor: dev_info.form_factor,
         raw_stream_requested: want_raw,
         raw_stream_active: raw_active,
-        windows_effects_active,
+        windows_effects_active: fx_report.active_count,
+        endpoint_id: dev_info.endpoint_id,
+        connection_type: dev_info.connection_type,
+        hardware_vendor: dev_info.hardware_vendor,
+        apo_vendors: dev_info.apo_vendors,
+        sysfx_enabled: dev_info.sysfx_enabled,
+        windows_effect_types: fx_report.effect_types,
+        external_apo,
         fallback_note,
     };
     Ok((client, render, ev, PcmFormat::F32, status))
@@ -591,12 +757,15 @@ fn run_wasapi_thread(
         };
 
         let (client, render, ev, pcm_fmt, opened_status) = opened;
+        let opened_endpoint_id = opened_status.endpoint_id.clone();
+        let opened_sysfx = opened_status.sysfx_enabled;
         let buffer_frames = client.get_buffer_size().unwrap_or(1024) as usize;
         let ramp_step = 1.0 / (opened_status.sample_rate.max(8000) as f32 * 0.015);
         if let Ok(mut st) = status.lock() {
             *st = opened_status;
         }
         reconfig_gen.fetch_add(1, Ordering::AcqRel);
+        let mut last_apo_check = Instant::now();
 
         // Pre-fill initial buffer with silence so startup never glitches
         let init_frames = buffer_frames.min(f32_buf.len() / 2);
@@ -626,6 +795,14 @@ fn run_wasapi_thread(
             }
             if mode == WasapiMode::Shared && raw_stream.load(Ordering::Acquire) != want_raw {
                 break; // Re-open immediately when Clean-Path RAW toggle changes
+            }
+            if last_apo_check.elapsed() >= Duration::from_secs(2) {
+                last_apo_check = Instant::now();
+                let probed = detect_default_output_device();
+                if probed.endpoint_id != opened_endpoint_id || probed.sysfx_enabled != opened_sysfx
+                {
+                    break; // Re-open on device hot-plug or Windows Enhancements toggle
+                }
             }
 
             let want_active = active.load(Ordering::Acquire);
@@ -717,8 +894,77 @@ fn run_wasapi_thread(
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
+    use super::{compute_external_apo_yield, WindowsEffectsReport};
+    use crate::models::OutputDeviceInfo;
+
+    fn dts_device(sysfx_enabled: bool, has_efx_oem: bool) -> OutputDeviceInfo {
+        OutputDeviceInfo {
+            form_factor: "speakers".to_string(),
+            device_name: "Speakers (Realtek(R) Audio)".to_string(),
+            platform: "windows".to_string(),
+            endpoint_id: "{3460ce5d-8d8b-4ee7-ab2f-009632a5a94a}".to_string(),
+            connection_type: "analog".to_string(),
+            hardware_vendor: Some("Realtek".to_string()),
+            usb_vid_pid: None,
+            apo_vendors: vec!["DTS".to_string(), "Realtek".to_string()],
+            has_efx_oem_apo: has_efx_oem,
+            sysfx_enabled,
+        }
+    }
+
+    #[test]
+    fn external_apo_yield_respects_exclusive_sysfx_and_raw_efx() {
+        let fx_none = WindowsEffectsReport::default();
+        let fx_spatial = WindowsEffectsReport {
+            active_count: 1,
+            has_spatial: true,
+            has_eq: false,
+            has_dynamics: false,
+            effect_types: vec!["Virtual Surround".to_string()],
+        };
+
+        // Exclusive bypasses OS APOs.
+        assert!(!compute_external_apo_yield("exclusive", true, &dts_device(true, true), &fx_spatial).active);
+        // SysFx disabled (user's current Realtek+DTS state) stays clean.
+        assert!(!compute_external_apo_yield("shared", false, &dts_device(false, true), &fx_none).active);
+        // RAW active without OEM EFX stays clean.
+        assert!(!compute_external_apo_yield("shared", true, &dts_device(true, false), &fx_none).active);
+        // RAW active WITH DTS EFX enabled still yields so EFX never double-processes.
+        let raw_efx = compute_external_apo_yield("shared", true, &dts_device(true, true), &fx_none);
+        assert!(raw_efx.active && raw_efx.yield_spatial && raw_efx.yield_eq);
+        assert_eq!(raw_efx.primary_vendor.as_deref(), Some("DTS"));
+        // Non-RAW with DTS active yields spatial & EQ.
+        let non_raw = compute_external_apo_yield("shared", false, &dts_device(true, true), &fx_none);
+        assert!(non_raw.active && non_raw.yield_spatial && non_raw.yield_eq);
+    }
+
+    #[test]
+    fn external_apo_yield_handles_harman_eq_only_and_realtek_generic() {
+        let fx_none = WindowsEffectsReport::default();
+        let harman = OutputDeviceInfo {
+            apo_vendors: vec!["Harman Kardon".to_string(), "Realtek".to_string()],
+            has_efx_oem_apo: true,
+            sysfx_enabled: true,
+            ..Default::default()
+        };
+        let hy = compute_external_apo_yield("shared", false, &harman, &fx_none);
+        assert!(hy.active && !hy.yield_spatial && hy.yield_eq);
+        assert_eq!(hy.primary_vendor.as_deref(), Some("Harman Kardon"));
+
+        let realtek_only = OutputDeviceInfo {
+            apo_vendors: vec!["Realtek".to_string()],
+            has_efx_oem_apo: false,
+            sysfx_enabled: true,
+            ..Default::default()
+        };
+        assert!(!compute_external_apo_yield("shared", false, &realtek_only, &fx_none).active);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
     use super::{apply_declick_ramp, decay_tail};
 
     #[test]

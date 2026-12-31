@@ -1,4 +1,5 @@
 use crate::audio::enhancements::AudioEnhancementsEngine;
+use crate::audio::output::ExternalApoState;
 use crate::audio::profile::compute_auto_dsp_profile;
 use crate::audio::spatial::SpatialSoundEngine;
 use crate::models::{
@@ -1255,6 +1256,7 @@ pub struct RustAudioDsp {
     sample_rate: f64,
     config: EngineDspConfig,
     detected_form_factor: String,
+    external_apo: ExternalApoState,
     track_title: Option<String>,
     artist_name: Option<String>,
     loudness_db: Option<f64>,
@@ -1354,6 +1356,7 @@ impl RustAudioDsp {
             sample_rate: sr,
             config: config.clone(),
             detected_form_factor: detected_form_factor.to_string(),
+            external_apo: ExternalApoState::default(),
             track_title: None,
             artist_name: None,
             loudness_db: None,
@@ -1424,6 +1427,7 @@ impl RustAudioDsp {
         }
         let cfg = self.config.clone();
         let ff = self.detected_form_factor.clone();
+        let ext_apo = self.external_apo.clone();
         let title = self.track_title.clone();
         let artist = self.artist_name.clone();
         let loud = self.loudness_db;
@@ -1435,6 +1439,7 @@ impl RustAudioDsp {
 
         *self = Self::new(sr, &ff);
         self.config = cfg;
+        self.external_apo = ext_apo;
         self.track_title = title;
         self.artist_name = artist;
         self.loudness_db = loud;
@@ -1455,6 +1460,36 @@ impl RustAudioDsp {
         if self.config.spatial_mode == "auto" && self.config.output_mode == "auto" {
             self.resolve_auto_profile(AutoResolveMode::Snap, false);
         }
+    }
+
+    pub fn set_external_apo_state(&mut self, next: ExternalApoState) {
+        if self.external_apo == next {
+            return;
+        }
+        self.external_apo = next;
+        self.apply_targets(false, 0.06);
+    }
+
+    pub fn apo_yield_telemetry(&self) -> (bool, bool, bool, Option<String>, Option<String>) {
+        if !self.config.smart_apo_yield
+            || !self.external_apo.active
+            || self.config.bypassed
+            || self.config.spatial_mode == "direct"
+        {
+            return (false, false, false, None, None);
+        }
+        let ys = self.external_apo.yield_spatial;
+        let ye = self.external_apo.yield_eq;
+        if !ys && !ye {
+            return (false, false, false, None, None);
+        }
+        (
+            true,
+            ys,
+            ye,
+            self.external_apo.primary_vendor.clone(),
+            self.external_apo.reason.clone(),
+        )
     }
 
     pub fn notify_track(&mut self, title: Option<String>, artist: Option<String>, loudness_db: Option<f64>) {
@@ -1570,6 +1605,7 @@ impl RustAudioDsp {
             || next.auto_intensity != self.config.auto_intensity
             || next.output_mode != self.config.output_mode
             || next.dsp_engine_style != self.config.dsp_engine_style
+            || next.smart_apo_yield != self.config.smart_apo_yield
             || next.taste.preset != self.config.taste.preset
             || (next.taste.bass_bias_db - self.config.taste.bass_bias_db).abs() > 1e-4
             || (next.taste.vocal_bias_db - self.config.taste.vocal_bias_db).abs() > 1e-4
@@ -1848,6 +1884,10 @@ impl RustAudioDsp {
         let is_auto = self.config.spatial_mode == "auto";
         let is_direct = self.config.spatial_mode == "direct";
         let is_reference = self.config.dsp_engine_style == "reference";
+        let eff_yield_spatial =
+            self.config.smart_apo_yield && self.external_apo.yield_spatial && !bypassed && !is_direct;
+        let eff_yield_eq =
+            self.config.smart_apo_yield && self.external_apo.yield_eq && !bypassed && !is_direct;
         self.refresh_autoeq_filters(immediate);
 
         self.last_auto_headroom_db = self.compute_auto_headroom_db();
@@ -1871,7 +1911,11 @@ impl RustAudioDsp {
 
         let eq_slew = if is_section_shift { 2.4 } else { 1.8 };
         let stage_slew = 0.18;
-        let eq_gains = auto_p.map(|p| p.eq_gains).unwrap_or(self.config.eq_gains);
+        let eq_gains = if eff_yield_eq && is_auto {
+            [0.0; 10]
+        } else {
+            auto_p.map(|p| p.eq_gains).unwrap_or(self.config.eq_gains)
+        };
         for (i, &g) in eq_gains.iter().enumerate() {
             let clamped = clamp_f64(g, -12.0, 12.0);
             if slewed {
@@ -1881,7 +1925,7 @@ impl RustAudioDsp {
             }
         }
 
-        let (width, side_air, sub_punch, air_silk, ambience, pre_delay, crossfeed, sub_hpf) =
+        let (mut width, mut side_air, mut sub_punch, mut air_silk, mut ambience, pre_delay, mut crossfeed, sub_hpf) =
             if is_direct {
                 (1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 20.0)
             } else if is_reference {
@@ -1930,6 +1974,16 @@ impl RustAudioDsp {
                     hpf,
                 )
             };
+        if eff_yield_spatial {
+            width = 1.0;
+            side_air = 0.0;
+            ambience = 0.0;
+            crossfeed = 0.0;
+        }
+        if eff_yield_eq {
+            sub_punch = 0.0;
+            air_silk = 0.0;
+        }
 
         if slewed {
             self.width
@@ -1966,7 +2020,11 @@ impl RustAudioDsp {
                 .set_target(clamp_f64(sub_hpf, 18.0, 120.0), sr, tau);
         }
 
-        let eq_comp_db = auto_p.map(|p| p.eq_compensation_db).unwrap_or(0.0);
+        let eq_comp_db = if eff_yield_eq {
+            0.0
+        } else {
+            auto_p.map(|p| p.eq_compensation_db).unwrap_or(0.0)
+        };
         let lufs_db = if self.config.normalize_loudness {
             if let Some(measured) = self.measured_lufs {
                 clamp_f64((-14.0 - measured) * 0.85, -6.0, 3.0)
@@ -2030,12 +2088,16 @@ impl RustAudioDsp {
                 Some(p) => (p.signature.bass, p.signature.vocal),
                 None => (0.45, 0.50),
             };
-            let enh_mode = if is_reference && self.config.enhancement_mode == "auto" {
+            let enh_mode = if eff_yield_eq
+                || (is_reference && self.config.enhancement_mode == "auto")
+            {
                 "off"
             } else {
                 self.config.enhancement_mode.as_str()
             };
-            let sp_mode = if is_reference && self.config.spatial_engine == "auto" {
+            let sp_mode = if eff_yield_spatial
+                || (is_reference && self.config.spatial_engine == "auto")
+            {
                 "off"
             } else {
                 self.config.spatial_engine.as_str()
@@ -2744,5 +2806,43 @@ mod tests {
         let (_, red_db) = dsp.take_meter();
         assert!(peak < 0.55, "expected upstream -5.2 dB attenuation, got peak={peak}");
         assert!(red_db > -0.1, "expected limiter unengaged after upstream match, got red_db={red_db}");
+    }
+
+    #[test]
+    fn smart_apo_yield_flattens_auto_eq_and_disables_overlapping_stages() {
+        use crate::audio::output::ExternalApoState;
+        let mut dsp = RustAudioDsp::new(48_000, "speakers");
+        dsp.notify_track(Some("DTS Test".to_string()), None, Some(6.0));
+        let mut warm = sine_stereo(64.0, 48_000.0, 48_000 * 3, 0.45);
+        dsp.process_interleaved(&mut warm);
+        assert!(dsp.active_auto_profile().is_some());
+
+        let dts_active = ExternalApoState {
+            active: true,
+            yield_spatial: true,
+            yield_eq: true,
+            primary_vendor: Some("DTS".to_string()),
+            reason: Some("DTS APO active".to_string()),
+        };
+        dsp.set_external_apo_state(dts_active);
+        let (ya, ys, ye, vendor, _) = dsp.apo_yield_telemetry();
+        assert!(ya && ys && ye);
+        assert_eq!(vendor.as_deref(), Some("DTS"));
+        assert_eq!(dsp.spatial_blend.target, 0.0);
+        assert_eq!(dsp.enh_blend.target, 0.0);
+        assert!(dsp.eq_params.iter().all(|p| p.target == 0.0));
+        // BS.1770-4 loudness normalization remains active for clean headroom into DTS!
+        assert!(dsp.loudness_lin.target < 0.99);
+
+        // Disabling smart_apo_yield restores full TerminusM DSP immediately.
+        let cfg = EngineDspConfig {
+            smart_apo_yield: false,
+            ..Default::default()
+        };
+        dsp.set_config(cfg);
+        let (ya2, _, _, _, _) = dsp.apo_yield_telemetry();
+        assert!(!ya2);
+        assert_eq!(dsp.spatial_blend.target, 1.0);
+        assert_eq!(dsp.enh_blend.target, 1.0);
     }
 }

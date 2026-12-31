@@ -392,6 +392,43 @@ export function animateThemeCardPop(cardEl) {
   });
 }
 
+const rowFlashTimers = new WeakMap();
+
+export function animateTrackRowPress(rowEl) {
+  if (!rowEl) return;
+  const prevTimer = rowFlashTimers.get(rowEl);
+  if (prevTimer) clearTimeout(prevTimer);
+  rowEl.classList.remove("is-press-flash");
+  void rowEl.offsetWidth;
+  rowEl.classList.add("is-press-flash");
+  const timer = setTimeout(() => {
+    rowEl.classList.remove("is-press-flash");
+    rowFlashTimers.delete(rowEl);
+  }, 260);
+  rowFlashTimers.set(rowEl, timer);
+
+  if (prefersReducedMotion()) return;
+  animate(rowEl, {
+    scale: [0.988, 1.004, 1],
+    duration: 240,
+    ease: "outBack(1.8)",
+    onComplete: () => {
+      rowEl.style.transform = "";
+    },
+  });
+  const thumb = rowEl.querySelector(".track-thumb-btn, .quick-pick-thumb");
+  if (thumb) {
+    animate(thumb, {
+      scale: [0.92, 1.04, 1],
+      duration: 260,
+      ease: "outBack(2.2)",
+      onComplete: () => {
+        thumb.style.transform = "";
+      },
+    });
+  }
+}
+
 export function syncMarqueeText(containerEl) {
   if (!containerEl) return;
   const inner = containerEl.querySelector(".marquee-inner");

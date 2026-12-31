@@ -188,6 +188,11 @@ impl NativeAudioEngine {
             available: cfg!(windows),
             device_name: dev.device_name,
             form_factor: dev.form_factor,
+            endpoint_id: dev.endpoint_id,
+            connection_type: dev.connection_type,
+            hardware_vendor: dev.hardware_vendor,
+            apo_vendors: dev.apo_vendors,
+            sysfx_enabled: dev.sysfx_enabled,
             ..Default::default()
         };
         let snapshot = Arc::new(RwLock::new(initial_snapshot));
@@ -470,6 +475,8 @@ fn run_engine_worker(
         let (tp_db, red_db) = dsp.take_meter();
         let (enh_active, mud_db, voc_db, sib_db) = dsp.enhancement_telemetry();
         let spatial_active = dsp.spatial_active_label().to_string();
+        let (apo_yield_active, apo_yield_spatial, apo_yield_eq, apo_yield_vendor, apo_yield_reason) =
+            dsp.apo_yield_telemetry();
         if let Ok(mut g) = snap_lock.write() {
             g.available = cfg!(windows);
             g.playing = playing;
@@ -491,6 +498,17 @@ fn run_engine_worker(
             g.status_note = st.fallback_note;
             g.raw_stream_active = st.raw_stream_active;
             g.windows_effects_active = st.windows_effects_active;
+            g.endpoint_id = st.endpoint_id;
+            g.connection_type = st.connection_type;
+            g.hardware_vendor = st.hardware_vendor;
+            g.apo_vendors = st.apo_vendors;
+            g.sysfx_enabled = st.sysfx_enabled;
+            g.windows_effect_types = st.windows_effect_types;
+            g.apo_yield_active = apo_yield_active;
+            g.apo_yield_spatial = apo_yield_spatial;
+            g.apo_yield_eq = apo_yield_eq;
+            g.apo_yield_vendor = apo_yield_vendor;
+            g.apo_yield_reason = apo_yield_reason;
             g.prescan_source = dsp.prescan_source().map(str::to_string);
             g.measured_lufs = dsp.measured_lufs();
             g.enhancement_active = enh_active;
@@ -724,6 +742,7 @@ fn run_engine_worker(
                                 out_rate = out_status.sample_rate.max(8000);
                                 dsp.set_sample_rate(out_rate);
                                 dsp.set_detected_form_factor(&out_status.form_factor);
+                                dsp.set_external_apo_state(out_status.external_apo.clone());
                             }
                             resampler = OptionalResampler::new(dec.sample_rate(), out_rate)
                                 .unwrap_or(OptionalResampler::PassThrough);
@@ -1009,6 +1028,7 @@ fn run_engine_worker(
                 }
             }
             dsp.set_detected_form_factor(&out_status.form_factor);
+            dsp.set_external_apo_state(out_status.external_apo.clone());
         }
 
         // Helper closure-style transition macros for promoting an incoming track

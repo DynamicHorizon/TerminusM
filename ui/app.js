@@ -15,6 +15,7 @@ import {
   animateThemeCardPop,
   animateToastIn,
   animateToastOut,
+  animateTrackRowPress,
   animateTransportNudge,
   animateTransportPulse,
   animateViewEnter,
@@ -55,7 +56,7 @@ import {
   ThemeManager,
 } from "/themes.js";
 
-const APP_VERSION_LABEL = "v1.1.0-beta.6";
+const APP_VERSION_LABEL = "v1.1.0-beta.7";
 const SESSION_STORAGE_KEY = "terminusm_playback_session";
 const MAX_CLIENT_SESSION_QUEUE = 50;
 const themeManager = new ThemeManager();
@@ -138,6 +139,7 @@ const state = {
   })(),
   drawerTab: "now", // now | queue | lyrics
   stageOpen: false,
+  drawerBeforeStage: false,
   stageTab: "lyrics",
   viewHistory: [{ view: "explore", arg: null, query: "" }],
   historyIndex: 0,
@@ -545,6 +547,17 @@ dsp.onAutoProfileUpdate = (profile) => {
   updateAutoSoundSlots(profile);
 };
 dsp.onNativeSync = () => wakeNativeEnginePoller(true);
+dsp.onDeviceProfileSwitch = (dev, loadedExisting) => {
+  const name = dev?.deviceName || "Audio Output";
+  toast(
+    loadedExisting
+      ? `Switched to ${name} · restored saved profile.`
+      : `Switched to ${name} · using fresh default profile.`
+  );
+  if (document.getElementById("auto-driver-meta")) {
+    renderSoundView({ animate: false });
+  }
+};
 
 let deviceChangeTimer = null;
 let lastFocusDeviceCheck = 0;
@@ -2296,8 +2309,12 @@ function renderEqMiniBars() {
 // ---------- Docked Right Studio Monitor (Now Playing / Queue / Lyrics) ----------
 
 function syncStudioDockButtons() {
-  const nowActive = state.drawerOpen && state.drawerTab !== "queue";
-  const queueActive = state.drawerOpen && state.drawerTab === "queue";
+  const nowActive = !state.stageOpen && state.drawerOpen && state.drawerTab !== "queue";
+  const queueActive = !state.stageOpen && state.drawerOpen && state.drawerTab === "queue";
+  if (els.stageToggleBtn) {
+    els.stageToggleBtn.setAttribute("aria-expanded", String(state.stageOpen));
+    els.stageToggleBtn.classList.toggle("is-active", state.stageOpen);
+  }
   if (els.studioPanelBtn) {
     els.studioPanelBtn.setAttribute("aria-expanded", String(nowActive));
     els.studioPanelBtn.classList.toggle("is-active", nowActive);
@@ -2308,9 +2325,17 @@ function syncStudioDockButtons() {
   }
 }
 
-function toggleDrawer(forceState = null, targetTab = null) {
+function toggleDrawer(forceState = null, targetTab = null, { persist = true } = {}) {
   let next;
-  if (targetTab !== null && forceState === null) {
+  if (state.stageOpen && forceState !== false) {
+    // Switching from Stage to Side Panel / Up Next always closes Stage first so they never overlap.
+    state.drawerBeforeStage = false;
+    toggleStage(false);
+    next = true;
+    if (targetTab !== null) {
+      state.drawerTab = targetTab;
+    }
+  } else if (targetTab !== null && forceState === null) {
     if (state.drawerOpen && state.drawerTab === targetTab) {
       next = false;
     } else {
@@ -2324,12 +2349,14 @@ function toggleDrawer(forceState = null, targetTab = null) {
     }
   }
   state.drawerOpen = next;
-  try {
-    if (window.innerWidth >= 1080) {
-      localStorage.setItem("terminusm_studio_panel_open", String(next));
+  if (persist) {
+    try {
+      if (window.innerWidth >= 1080) {
+        localStorage.setItem("terminusm_studio_panel_open", String(next));
+      }
+    } catch {
+      // ignore storage quota errors
     }
-  } catch {
-    // ignore storage quota errors
   }
   syncStudioDockButtons();
   railSpectrum.setActive(next);
@@ -2691,24 +2718,83 @@ function resolvePathBadgeInfo() {
   if (mode === "exclusive") {
     return { cls: "is-clean", text: "BIT-PERFECT", title: "Direct Exclusive WASAPI output bypasses the Windows mixer and all OS effects." };
   }
+  if (t.apoYieldActive) {
+    const vendor = String(t.apoYieldVendor || "PC AUDIO").toUpperCase();
+    return {
+      cls: "is-yield",
+      text: `${vendor} · AUTO-YIELD`,
+      title: t.apoYieldReason || "Overlapping Windows APO detected; TerminusM automatically yielded duplicate processing.",
+    };
+  }
   if (mode === "shared") {
     if (t.rawStreamActive) {
       return { cls: "is-clean", text: "CLEAN PATH · RAW", title: "WASAPI RAW stream is active to bypass Windows Audio Enhancements." };
     }
-    if ((t.windowsEffectsActive || 0) > 0) {
-      const n = t.windowsEffectsActive;
+    if ((t.windowsEffectsActive || 0) > 0 || (t.sysfxEnabled && Array.isArray(t.apoVendors) && t.apoVendors.some((v) => v !== "Realtek"))) {
+      const oem = Array.isArray(t.apoVendors) ? t.apoVendors.find((v) => v !== "Realtek") : null;
+      const n = t.windowsEffectsActive || 0;
       return {
         cls: "is-warn",
-        text: `WINDOWS FX (${n})`,
-        title: "Windows Audio Enhancements are active on this endpoint. Enable Clean Path or turn off Windows enhancements to avoid double-processing.",
+        text: oem ? `${oem.toUpperCase()} · ACTIVE` : `WINDOWS FX (${n})`,
+        title: "Windows Audio Enhancements are active on this endpoint. Enable Clean Path or Auto-Coexist to avoid double-processing.",
       };
     }
   }
   return null;
 }
 
+function formatDriverSummary() {
+  const dev = dsp.detectedDevice || {};
+  const t = dsp.nativeTelemetry || {};
+  const connMap = {
+    usb: "USB",
+    bluetooth: "Bluetooth",
+    hdmi: "HDMI / DP",
+    analog: "Analog",
+    virtual: "Virtual",
+  };
+  const parts = [];
+  const conn = t.connectionType && t.connectionType !== "unknown" ? t.connectionType : dev.connectionType;
+  if (connMap[conn]) parts.push(connMap[conn]);
+  const hw = t.hardwareVendor || dev.hardwareVendor;
+  if (hw && !String(dev.deviceName || "").toLowerCase().includes(String(hw).toLowerCase())) {
+    parts.push(hw);
+  }
+  const vendors = Array.isArray(t.apoVendors) && t.apoVendors.length
+    ? t.apoVendors
+    : Array.isArray(dev.apoVendors)
+      ? dev.apoVendors
+      : [];
+  const sysfx = typeof t.sysfxEnabled === "boolean" && t.endpointId ? t.sysfxEnabled : Boolean(dev.sysfxEnabled);
+  if (vendors.length) {
+    const label = vendors.join(" + ");
+    if (t.apoYieldActive) {
+      const yielded = t.apoYieldSpatial && t.apoYieldEq
+        ? "Spatial & EQ Yielded"
+        : t.apoYieldSpatial
+          ? "Spatial Yielded"
+          : "EQ Yielded";
+      parts.push(`Driver: ${label} Active · ${yielded}`);
+    } else if (!sysfx && !(t.windowsEffectsActive > 0)) {
+      parts.push(`Driver: ${label} (Inactive)`);
+    } else if (t.rawStreamActive && !dev.hasEfxOemApo) {
+      parts.push(`Driver: ${label} (Bypassed by RAW)`);
+    } else if (t.rawStreamActive && dev.hasEfxOemApo) {
+      parts.push(`Driver: ${label} (EFX Active)`);
+    } else {
+      parts.push(`Driver: ${label} Active`);
+    }
+  }
+  parts.push("Per-device profile");
+  return parts.join(" · ");
+}
+
 function formatSpatialActiveLabel() {
-  const act = dsp.nativeTelemetry?.spatialActive || "off";
+  const t = dsp.nativeTelemetry || {};
+  if (t.apoYieldActive && t.apoYieldSpatial) {
+    return `YIELDED TO ${String(t.apoYieldVendor || "DRIVER").toUpperCase()}`;
+  }
+  const act = t.spatialActive || "off";
   const map = {
     hrtf_nearfield: "HRTF NEARFIELD",
     hrtf_cinema: "HRTF CINEMA 3D",
@@ -3019,11 +3105,26 @@ function updateAutoSoundSlots(profile) {
   }
   const dynEqEl = document.getElementById("dsp-dyneq-readout");
   if (dynEqEl) dynEqEl.textContent = formatDynEqReadout();
+  const driverEl = document.getElementById("auto-driver-meta");
+  if (driverEl) driverEl.textContent = formatDriverSummary();
+  const enhYieldEl = document.getElementById("dsp-enh-yield-badge");
+  if (enhYieldEl) {
+    const t = dsp.nativeTelemetry || {};
+    const yielded = Boolean(t.apoYieldActive && t.apoYieldEq);
+    enhYieldEl.hidden = !yielded;
+    enhYieldEl.classList.toggle("is-yield", yielded);
+    if (yielded) {
+      enhYieldEl.textContent = `YIELDED TO ${String(t.apoYieldVendor || "DRIVER").toUpperCase()}`;
+    }
+  }
   const spActEl = document.getElementById("dsp-spatial-active-badge");
   if (spActEl) {
-    const act = dsp.nativeTelemetry?.spatialActive || "off";
+    const t = dsp.nativeTelemetry || {};
+    const act = t.spatialActive || "off";
+    const yielded = Boolean(t.apoYieldActive && t.apoYieldSpatial);
     spActEl.textContent = formatSpatialActiveLabel();
-    spActEl.classList.toggle("is-active", act !== "off");
+    spActEl.classList.toggle("is-active", !yielded && act !== "off");
+    spActEl.classList.toggle("is-yield", yielded);
   }
   if (rateEl) {
     rateEl.textContent = formatRateLabel(state.currentAudioMeta);
@@ -3583,6 +3684,7 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
             <span>· Volume Match: <strong class="dsp-mono-val" id="auto-lufs-val">${esc(lufsText)}</strong></span>
             <span id="auto-track-lufs-wrap"${measuredLbl ? "" : " hidden"}>· Track: <strong class="dsp-mono-val" id="auto-track-lufs-val">${esc(measuredLbl)}</strong></span>
           </div>
+          <p class="auto-driver-meta" id="auto-driver-meta">${esc(formatDriverSummary())}</p>
 
           <div class="auto-select-grid">
             <label class="auto-select-field">
@@ -3649,7 +3751,7 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
             <div class="sound-setting-row">
               <div class="sound-setting-icon" aria-hidden="true">${ICONS.sparkles}</div>
               <div class="sound-setting-meta">
-                <div class="sound-setting-title">Audio Enhancements</div>
+                <div class="sound-setting-title">Audio Enhancements <span class="studio-spatial-pill ${dsp.nativeTelemetry?.apoYieldActive && dsp.nativeTelemetry?.apoYieldEq ? "is-yield" : ""}" id="dsp-enh-yield-badge"${dsp.nativeTelemetry?.apoYieldActive && dsp.nativeTelemetry?.apoYieldEq ? "" : " hidden"}>${dsp.nativeTelemetry?.apoYieldActive && dsp.nativeTelemetry?.apoYieldEq ? esc(`YIELDED TO ${String(dsp.nativeTelemetry?.apoYieldVendor || "DRIVER").toUpperCase()}`) : ""}</span></div>
                 <div class="sound-setting-desc">Virtual bass &amp; 3-band Dynamic EQ for speakers and earbuds.</div>
               </div>
               <div class="sound-setting-controls">
@@ -3665,7 +3767,7 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
             <div class="sound-setting-row">
               <div class="sound-setting-icon" aria-hidden="true">${ICONS.spatial}</div>
               <div class="sound-setting-meta">
-                <div class="sound-setting-title">Spatial Sound <span class="studio-spatial-pill ${spatialAct !== "off" ? "is-active" : ""}" id="dsp-spatial-active-badge">${esc(formatSpatialActiveLabel())}</span></div>
+                <div class="sound-setting-title">Spatial Sound <span class="studio-spatial-pill ${dsp.nativeTelemetry?.apoYieldActive && dsp.nativeTelemetry?.apoYieldSpatial ? "is-yield" : spatialAct !== "off" ? "is-active" : ""}" id="dsp-spatial-active-badge">${esc(formatSpatialActiveLabel())}</span></div>
                 <div class="sound-setting-desc">3D HRTF for headphones with automatic speaker-safe protection.</div>
               </div>
               <div class="sound-setting-controls">
@@ -3770,6 +3872,10 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
                 <label class="switch-row" title="Requests WASAPI RAW stream to bypass Realtek/Nahimic/Windows enhancements and prevent double-processing.">
                   <span>Bypass Windows Audio Effects (Clean Path)</span>
                   <input type="checkbox" id="dsp-raw-stream-toggle" ${cfg.rawStream !== false ? "checked" : ""} />
+                </label>
+                <label class="switch-row" title="Automatically yields duplicate Spatial or EQ processing when DTS, Dolby, Harman, or other Windows APOs are active, keeping BS.1770-4 Loudness + True-Peak Limiter active.">
+                  <span>Auto-Coexist with PC Audio Drivers (DTS / Dolby / OEM)</span>
+                  <input type="checkbox" id="dsp-smart-yield-toggle" ${cfg.smartApoYield !== false ? "checked" : ""} />
                 </label>
                 <label class="switch-row">
                   <span>Sync plays to YouTube Music</span>
@@ -4042,6 +4148,16 @@ function renderSoundView({ isTabSwitch = false, animate = true } = {}) {
       e.target.checked
         ? "Clean Path enabled (requests WASAPI RAW bypass)."
         : "Clean Path disabled (allows Windows Audio Enhancements)."
+    );
+  });
+
+  document.getElementById("dsp-smart-yield-toggle")?.addEventListener("change", (e) => {
+    dsp.setSmartApoYield(e.target.checked);
+    updateAutoSoundSlots(dsp.activeAutoProfile);
+    toast(
+      e.target.checked
+        ? "Auto-Coexist enabled (yields duplicate filters to active PC drivers)."
+        : "Auto-Coexist disabled (TerminusM runs full DSP even when OS APOs are active)."
     );
   });
 
@@ -5225,12 +5341,16 @@ async function renderStageNotes() {
 
 function toggleStage(forceState = null) {
   const next = forceState !== null ? forceState : !state.stageOpen;
+  if (next === state.stageOpen) {
+    syncStudioDockButtons();
+    return;
+  }
   state.stageOpen = next;
-  els.stageToggleBtn?.setAttribute("aria-expanded", String(next));
-  els.stageToggleBtn?.classList.toggle("is-active", next);
   stageSpectrum.setActive(next);
   if (next) {
-    if (state.drawerOpen) toggleDrawer(false);
+    state.drawerBeforeStage = state.drawerOpen;
+    if (state.drawerOpen) toggleDrawer(false, null, { persist: false });
+    syncStudioDockButtons();
     updateStageUI();
     renderStageDspPills();
     renderStageNotes();
@@ -5238,6 +5358,12 @@ function toggleStage(forceState = null) {
     stageSpectrum.resize();
   } else {
     closeStageAnimated(els.stageOverlay);
+    const restoreDrawer = state.drawerBeforeStage;
+    state.drawerBeforeStage = false;
+    if (restoreDrawer && !state.drawerOpen && window.innerWidth >= 1080) {
+      toggleDrawer(true, null, { persist: false });
+    }
+    syncStudioDockButtons();
   }
 }
 
@@ -5328,8 +5454,37 @@ function bindDynamicLinks(root, tracksContext = []) {
     });
   });
   root.querySelectorAll("[data-play-idx]").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const row = btn.closest(".track-row, .quick-pick-item");
+      if (row) animateTrackRowPress(row);
       const idx = Number(btn.dataset.playIdx);
+      playTrackList(tracksContext, idx);
+    });
+  });
+  const isRowActionTarget = (target) =>
+    Boolean(
+      target?.closest(
+        "button:not([data-play-idx]), a, input, [data-artist], [data-album], [data-playlist], [data-queue-idx], [data-like-idx], [data-dl-idx], [data-offline-del]"
+      )
+    );
+  root.querySelectorAll(".track-row[data-row-idx], .quick-pick-item[data-row-idx]").forEach((row) => {
+    row.addEventListener("pointerdown", (e) => {
+      if (e.button === 0 && !isRowActionTarget(e.target)) {
+        row.classList.add("is-pressing");
+      }
+    });
+    const clearPress = () => row.classList.remove("is-pressing");
+    row.addEventListener("pointerup", clearPress);
+    row.addEventListener("pointerleave", clearPress);
+    row.addEventListener("pointercancel", clearPress);
+    row.addEventListener("click", (e) => {
+      clearPress();
+      if (isRowActionTarget(e.target) || e.target.closest("[data-play-idx]")) return;
+      if (window.getSelection?.()?.toString()) return;
+      const idx = Number(row.dataset.rowIdx);
+      if (!Number.isInteger(idx) || idx < 0) return;
+      animateTrackRowPress(row);
       playTrackList(tracksContext, idx);
     });
   });
@@ -5413,7 +5568,7 @@ function renderTrackTable(tracks, showAlbumCol = true) {
       ].join("");
 
       return `
-      <div class="track-row ${rowClasses} ${isPlaying ? "is-playing" : ""}" data-vid="${esc(t.videoId)}">
+      <div class="track-row ${rowClasses} ${isPlaying ? "is-playing" : ""}" data-vid="${esc(t.videoId)}" data-row-idx="${idx}">
         <div class="track-idx">${idx + 1}</div>
         <button type="button" class="track-thumb-btn" data-play-idx="${idx}" aria-label="Play ${esc(t.title)}">
           ${t.thumbnail ? `<img src="${imgProxy(t.thumbnail)}" alt="" ${lazyAttr} />` : ""}
@@ -5835,7 +5990,7 @@ async function renderExplore() {
                const artistText = (t.artists || []).map((a) => a.name).join(", ") || "Song";
                const subMeta = [artistText, t.globalPlays].filter(Boolean).join(" · ");
                return `
-                 <div class="quick-pick-item ${isPlaying ? "is-playing" : ""}" data-vid="${esc(t.videoId)}">
+                 <div class="quick-pick-item ${isPlaying ? "is-playing" : ""}" data-vid="${esc(t.videoId)}" data-row-idx="${idx}">
                    <button type="button" class="quick-pick-thumb" data-play-idx="${idx}" aria-label="Play ${esc(t.title)}">
                      ${t.thumbnail ? `<img src="${imgProxy(t.thumbnail)}" alt="" ${idx >= 6 ? 'loading="lazy"' : ""} />` : ""}
                      <span class="track-thumb-play">${ICONS.play}</span>
@@ -6399,7 +6554,7 @@ function renderOfflineView({ animate = true } = {}) {
                    const m = item.meta;
                    const isPlaying = getCurrentTrack()?.videoId === t.videoId;
                    return `
-                     <div class="track-row ${isPlaying ? "is-playing" : ""}" data-vid="${esc(t.videoId)}">
+                     <div class="track-row ${isPlaying ? "is-playing" : ""}" data-vid="${esc(t.videoId)}" data-row-idx="${idx}">
                        <div class="track-idx">${idx + 1}</div>
                        <button type="button" class="track-thumb-btn" data-play-idx="${idx}" aria-label="Play ${esc(t.title)}">
                          ${t.thumbnail ? `<img src="${imgProxy(t.thumbnail)}" alt="" />` : ""}
@@ -7034,6 +7189,17 @@ els.prevBtn.addEventListener("click", () => {
 });
 
 els.npCoverWrap?.addEventListener("click", () => toggleStage());
+els.transportDock?.querySelector(".dock-inner")?.addEventListener("click", (e) => {
+  if (
+    e.target.closest(
+      "button:not(:disabled), a, input, .seek-track, .volume-control, .transport-buttons, .dsp-pill, .icon-btn, [data-artist], [data-album]"
+    )
+  ) {
+    return;
+  }
+  if (window.getSelection?.()?.toString()) return;
+  toggleStage();
+});
 els.stageToggleBtn?.addEventListener("click", () => toggleStage());
 els.closeStageBtn?.addEventListener("click", () => toggleStage(false));
 els.stageLikeBtn?.addEventListener("click", () => {

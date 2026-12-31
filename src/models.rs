@@ -595,6 +595,37 @@ pub struct OutputDeviceInfo {
     pub form_factor: String,
     pub device_name: String,
     pub platform: String,
+    #[serde(default)]
+    pub endpoint_id: String,
+    #[serde(default)]
+    pub connection_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardware_vendor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usb_vid_pid: Option<String>,
+    #[serde(default)]
+    pub apo_vendors: Vec<String>,
+    #[serde(default)]
+    pub has_efx_oem_apo: bool,
+    #[serde(default)]
+    pub sysfx_enabled: bool,
+}
+
+impl Default for OutputDeviceInfo {
+    fn default() -> Self {
+        Self {
+            form_factor: "unknown".to_string(),
+            device_name: "Default Audio Output".to_string(),
+            platform: std::env::consts::OS.to_string(),
+            endpoint_id: String::new(),
+            connection_type: "unknown".to_string(),
+            hardware_vendor: None,
+            usb_vid_pid: None,
+            apo_vendors: Vec::new(),
+            has_efx_oem_apo: false,
+            sysfx_enabled: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -820,6 +851,8 @@ pub struct EngineDspConfig {
     pub dynamic_loudness: bool,
     #[serde(default = "default_true")]
     pub raw_stream: bool,
+    #[serde(default = "default_true")]
+    pub smart_apo_yield: bool,
     #[serde(default = "default_enhancement_mode")]
     pub enhancement_mode: String,
     #[serde(default = "default_enhancement_strength")]
@@ -863,6 +896,7 @@ impl Default for EngineDspConfig {
             normalize_loudness: true,
             dynamic_loudness: true,
             raw_stream: true,
+            smart_apo_yield: true,
             enhancement_mode: default_enhancement_mode(),
             enhancement_strength: default_enhancement_strength(),
             spatial_engine: default_spatial_engine(),
@@ -981,6 +1015,28 @@ pub struct EngineStateSnapshot {
     #[serde(default)]
     pub windows_effects_active: usize,
     #[serde(default)]
+    pub endpoint_id: String,
+    #[serde(default)]
+    pub connection_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardware_vendor: Option<String>,
+    #[serde(default)]
+    pub apo_vendors: Vec<String>,
+    #[serde(default)]
+    pub sysfx_enabled: bool,
+    #[serde(default)]
+    pub windows_effect_types: Vec<String>,
+    #[serde(default)]
+    pub apo_yield_active: bool,
+    #[serde(default)]
+    pub apo_yield_spatial: bool,
+    #[serde(default)]
+    pub apo_yield_eq: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apo_yield_vendor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apo_yield_reason: Option<String>,
+    #[serde(default)]
     pub prescan_source: Option<String>,
     #[serde(default)]
     pub measured_lufs: Option<f64>,
@@ -1033,6 +1089,17 @@ impl Default for EngineStateSnapshot {
             status_note: None,
             raw_stream_active: false,
             windows_effects_active: 0,
+            endpoint_id: String::new(),
+            connection_type: "unknown".to_string(),
+            hardware_vendor: None,
+            apo_vendors: Vec::new(),
+            sysfx_enabled: false,
+            windows_effect_types: Vec::new(),
+            apo_yield_active: false,
+            apo_yield_spatial: false,
+            apo_yield_eq: false,
+            apo_yield_vendor: None,
+            apo_yield_reason: None,
             prescan_source: None,
             measured_lufs: None,
             enhancement_active: "off".to_string(),

@@ -840,11 +840,7 @@ async fn prefetch_stream(
 async fn get_audio_output_device() -> Json<OutputDeviceInfo> {
     let info = tokio::task::spawn_blocking(audio::detect_default_output_device)
         .await
-        .unwrap_or_else(|_| OutputDeviceInfo {
-            form_factor: "unknown".to_string(),
-            device_name: "Default Audio Output".to_string(),
-            platform: std::env::consts::OS.to_string(),
-        });
+        .unwrap_or_default();
     Json(info)
 }
 

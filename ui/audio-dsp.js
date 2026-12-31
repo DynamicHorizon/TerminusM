@@ -1,4 +1,5 @@
 const STORAGE_KEY = "terminusm_dsp_v5";
+const DEVICE_PROFILES_KEY = "terminusm_device_profiles_v1";
 const LEGACY_V4_KEY = "terminusm_dsp_v4";
 const LEGACY_V3_KEY = "terminusm_dsp_v3";
 const LEGACY_V2_KEY = "terminusm_dsp_v2";
@@ -249,6 +250,7 @@ function defaultConfig(modeId = "auto") {
     normalizeLoudness: true,
     dynamicLoudness: true,
     rawStream: true,
+    smartApoYield: true,
     enhancementMode: "auto",
     enhancementStrength: 0.65,
     spatialEngine: "auto",
@@ -407,6 +409,8 @@ function loadConfig() {
         typeof parsed.dynamicLoudness === "boolean" ? parsed.dynamicLoudness : true,
       rawStream:
         typeof parsed.rawStream === "boolean" ? parsed.rawStream : true,
+      smartApoYield:
+        typeof parsed.smartApoYield === "boolean" ? parsed.smartApoYield : true,
       enhancementMode,
       enhancementStrength: clamp(parsed.enhancementStrength, 0.0, 1.0, 0.65),
       spatialEngine,
@@ -573,7 +577,19 @@ export class TerminusAudioDSP {
     this.idleSuspendTimer = null;
 
     // Auto Adaptive Mastering state
-    this.detectedDevice = { formFactor: "unknown", deviceName: "Detecting…", platform: "windows" };
+    this.detectedDevice = {
+      formFactor: "unknown",
+      deviceName: "Detecting…",
+      platform: "windows",
+      endpointId: "",
+      connectionType: "unknown",
+      hardwareVendor: null,
+      usbVidPid: null,
+      apoVendors: [],
+      hasEfxOemApo: false,
+      sysfxEnabled: false,
+    };
+    this.activeDeviceKey = null;
     this.activeAutoProfile = null;
     this.currentTrackMeta = { videoId: null, title: null, artist: null, loudnessDb: null };
     this.mirTimer = null;
@@ -585,6 +601,7 @@ export class TerminusAudioDSP {
     this.trackSeq = 0;
     this.onAutoProfileUpdate = null;
     this.onNativeSync = null;
+    this.onDeviceProfileSwitch = null;
 
     // Reusable typed buffers for zero-GC MIR ticks
     this.mirMagL = new Float32Array(1024);
@@ -608,6 +625,17 @@ export class TerminusAudioDSP {
       statusNote: null,
       rawStreamActive: false,
       windowsEffectsActive: 0,
+      endpointId: "",
+      connectionType: "unknown",
+      hardwareVendor: null,
+      apoVendors: [],
+      sysfxEnabled: false,
+      windowsEffectTypes: [],
+      apoYieldActive: false,
+      apoYieldSpatial: false,
+      apoYieldEq: false,
+      apoYieldVendor: null,
+      apoYieldReason: null,
       prescanSource: null,
       measuredLufs: null,
       enhancementActive: "off",
@@ -656,6 +684,7 @@ export class TerminusAudioDSP {
       normalizeLoudness: Boolean(c.normalizeLoudness),
       dynamicLoudness: Boolean(c.dynamicLoudness),
       rawStream: Boolean(c.rawStream ?? true),
+      smartApoYield: Boolean(c.smartApoYield ?? true),
       enhancementMode: c.enhancementMode || "auto",
       enhancementStrength: clamp(c.enhancementStrength, 0.0, 1.0, 0.65),
       spatialEngine: c.spatialEngine || "auto",
@@ -735,6 +764,17 @@ export class TerminusAudioDSP {
       statusNote: snap.statusNote || null,
       rawStreamActive: Boolean(snap.rawStreamActive),
       windowsEffectsActive: Number(snap.windowsEffectsActive) || 0,
+      endpointId: typeof snap.endpointId === "string" ? snap.endpointId : "",
+      connectionType: typeof snap.connectionType === "string" ? snap.connectionType : "unknown",
+      hardwareVendor: snap.hardwareVendor || null,
+      apoVendors: Array.isArray(snap.apoVendors) ? snap.apoVendors : [],
+      sysfxEnabled: Boolean(snap.sysfxEnabled),
+      windowsEffectTypes: Array.isArray(snap.windowsEffectTypes) ? snap.windowsEffectTypes : [],
+      apoYieldActive: Boolean(snap.apoYieldActive),
+      apoYieldSpatial: Boolean(snap.apoYieldSpatial),
+      apoYieldEq: Boolean(snap.apoYieldEq),
+      apoYieldVendor: snap.apoYieldVendor || null,
+      apoYieldReason: snap.apoYieldReason || null,
       prescanSource: snap.prescanSource || null,
       measuredLufs: Number.isFinite(snap.measuredLufs) ? Number(snap.measuredLufs) : null,
       enhancementActive: snap.enhancementActive || "off",
@@ -750,11 +790,16 @@ export class TerminusAudioDSP {
       crossfadeSec: Number.isFinite(snap.crossfadeSec) ? snap.crossfadeSec : this.config.crossfadeSec,
     };
     if (snap.formFactor) {
-      this.detectedDevice = {
+      this.syncDetectedDevice({
         formFactor: snap.formFactor,
         deviceName: snap.deviceName || this.detectedDevice.deviceName,
-        platform: "windows",
-      };
+        platform: this.detectedDevice.platform || "windows",
+        endpointId: snap.endpointId ?? this.detectedDevice.endpointId,
+        connectionType: snap.connectionType || this.detectedDevice.connectionType,
+        hardwareVendor: snap.hardwareVendor ?? this.detectedDevice.hardwareVendor,
+        apoVendors: Array.isArray(snap.apoVendors) ? snap.apoVendors : this.detectedDevice.apoVendors,
+        sysfxEnabled: typeof snap.sysfxEnabled === "boolean" ? snap.sysfxEnabled : this.detectedDevice.sysfxEnabled,
+      });
     }
     this.lastAutoHeadroomDb = this.nativeTelemetry.autoHeadroomDb;
     if (this.config.spatialMode === "auto") {
@@ -833,9 +878,150 @@ export class TerminusAudioDSP {
     return this.ctx?.sampleRate || 48000;
   }
 
+  getDeviceProfileKey(dev) {
+    if (!dev) return null;
+    const ep = String(dev.endpointId || "").trim();
+    if (ep) return ep.toLowerCase();
+    const name = String(dev.deviceName || "").trim().toLowerCase();
+    if (!name || name === "detecting…" || name === "default audio output") return null;
+    return `name:${name}`;
+  }
+
+  extractDeviceProfile(cfg = this.config) {
+    return {
+      spatialMode: cfg.spatialMode,
+      bypassed: Boolean(cfg.bypassed),
+      preampDb: clamp(cfg.preampDb, -12.0, 0.0, 0.0),
+      width: clamp(cfg.width, 0.8, 2.0, 1.26),
+      sideAirDb: clamp(cfg.sideAirDb ?? 1.6, 0.0, 5.0, 1.6),
+      subPunch: clamp(cfg.subPunch ?? 0.1, 0.0, 1.0, 0.1),
+      airSilk: clamp(cfg.airSilk ?? 0.16, 0.0, 0.6, 0.16),
+      ambience: clamp(cfg.ambience ?? 0.12, 0.0, 0.65, 0.12),
+      crossfeed: clamp(cfg.crossfeed ?? 0.14, 0.0, 0.6, 0.14),
+      normalizeLoudness: Boolean(cfg.normalizeLoudness),
+      dynamicLoudness: Boolean(cfg.dynamicLoudness),
+      rawStream: Boolean(cfg.rawStream ?? true),
+      smartApoYield: Boolean(cfg.smartApoYield ?? true),
+      enhancementMode: cfg.enhancementMode || "auto",
+      enhancementStrength: clamp(cfg.enhancementStrength, 0.0, 1.0, 0.65),
+      spatialEngine: cfg.spatialEngine || "auto",
+      spatialDepth: clamp(cfg.spatialDepth, 0.0, 1.0, 0.6),
+      dspEngineStyle: cfg.dspEngineStyle === "reference" ? "reference" : "studio",
+      taste: {
+        preset: cfg.taste?.preset || "harman",
+        bassBiasDb: clamp(cfg.taste?.bassBiasDb, -3, 3, 0),
+        vocalBiasDb: clamp(cfg.taste?.vocalBiasDb, -2.5, 2.5, 0),
+        trebleTiltDb: clamp(cfg.taste?.trebleTiltDb, -3, 3, 0),
+        stageBias: clamp(cfg.taste?.stageBias, -0.25, 0.25, 0),
+        calibrated: Boolean(cfg.taste?.calibrated),
+      },
+      autoeqEnabled: Boolean(cfg.autoeqEnabled) && Array.isArray(cfg.autoeqBands) && cfg.autoeqBands.length > 0,
+      autoeqName: cfg.autoeqName || null,
+      autoeqPreampDb: clamp(cfg.autoeqPreampDb, -15, 0, 0),
+      autoeqBands: Array.isArray(cfg.autoeqBands) ? cfg.autoeqBands.slice(0, 10) : [],
+      autoIntensity: cfg.autoIntensity || "balanced",
+      outputMode: cfg.outputMode || "auto",
+      eqPreset: cfg.eqPreset || "flat",
+      eqGains: Array.isArray(cfg.eqGains) && cfg.eqGains.length === EQ_FREQUENCIES.length
+        ? cfg.eqGains.map((v) => clamp(v, -12, 12, 0))
+        : [...EQ_PRESETS.flat.gains],
+    };
+  }
+
+  readAllDeviceProfiles() {
+    try {
+      const raw = localStorage.getItem(DEVICE_PROFILES_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  saveDeviceProfile(key, cfg = this.config) {
+    if (!key) return;
+    try {
+      const all = this.readAllDeviceProfiles();
+      all[key] = this.extractDeviceProfile(cfg);
+      localStorage.setItem(DEVICE_PROFILES_KEY, JSON.stringify(all));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  applyStoredDeviceProfile(profile) {
+    const keepEngine = this.config.engineMode;
+    const keepCrossfade = this.config.crossfadeSec;
+    const base = defaultConfig("auto");
+    const merged = profile ? { ...base, ...profile } : base;
+    merged.engineMode = keepEngine;
+    merged.crossfadeSec = keepCrossfade;
+    const mode = SPATIAL_PRESETS[merged.spatialMode] ? merged.spatialMode : "auto";
+    merged.spatialMode = mode;
+    merged.smartApoYield = typeof merged.smartApoYield === "boolean" ? merged.smartApoYield : true;
+    merged.rawStream = typeof merged.rawStream === "boolean" ? merged.rawStream : true;
+    merged.autoeqBands = Array.isArray(merged.autoeqBands) ? merged.autoeqBands.slice(0, 10) : [];
+    merged.autoeqEnabled = Boolean(merged.autoeqEnabled) && merged.autoeqBands.length > 0;
+    merged.eqGains = Array.isArray(merged.eqGains) && merged.eqGains.length === EQ_FREQUENCIES.length
+      ? merged.eqGains.map((v) => clamp(v, -12, 12, 0))
+      : [...EQ_PRESETS.flat.gains];
+    this.config = merged;
+  }
+
+  syncDetectedDevice(info) {
+    if (!info || !info.formFactor) return false;
+    const prevKey = this.activeDeviceKey;
+    const nextDev = {
+      formFactor: info.formFactor,
+      deviceName: info.deviceName || "Default Audio Output",
+      platform: info.platform || "windows",
+      endpointId: typeof info.endpointId === "string" ? info.endpointId : "",
+      connectionType: typeof info.connectionType === "string" ? info.connectionType : "unknown",
+      hardwareVendor: info.hardwareVendor || null,
+      usbVidPid: info.usbVidPid || null,
+      apoVendors: Array.isArray(info.apoVendors) ? info.apoVendors : [],
+      hasEfxOemApo: Boolean(info.hasEfxOemApo),
+      sysfxEnabled: Boolean(info.sysfxEnabled),
+    };
+    this.detectedDevice = nextDev;
+    const nextKey = this.getDeviceProfileKey(nextDev);
+    if (!nextKey) return false;
+
+    if (!prevKey) {
+      this.activeDeviceKey = nextKey;
+      const saved = this.readAllDeviceProfiles()[nextKey];
+      if (saved) {
+        this.applyStoredDeviceProfile(saved);
+        this.save();
+        if (this.isNativeEngine()) this.syncToNativeEngine(true);
+        else this.applyAll(false);
+        return true;
+      }
+      this.saveDeviceProfile(nextKey, this.config);
+      return false;
+    }
+
+    if (prevKey !== nextKey) {
+      this.saveDeviceProfile(prevKey, this.config);
+      this.activeDeviceKey = nextKey;
+      const saved = this.readAllDeviceProfiles()[nextKey];
+      this.applyStoredDeviceProfile(saved || null);
+      this.save();
+      if (this.isNativeEngine()) this.syncToNativeEngine(true);
+      else this.applyAll(false);
+      this.onDeviceProfileSwitch?.(nextDev, Boolean(saved));
+      return true;
+    }
+    return false;
+  }
+
   save() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(this.config));
+      if (this.activeDeviceKey) {
+        this.saveDeviceProfile(this.activeDeviceKey, this.config);
+      }
     } catch {
       // Ignore storage quota errors
     }
@@ -844,12 +1030,8 @@ export class TerminusAudioDSP {
   setDetectedOutputDevice(info) {
     if (!info || !info.formFactor) return;
     const prevFf = this.detectedDevice.formFactor;
-    this.detectedDevice = {
-      formFactor: info.formFactor,
-      deviceName: info.deviceName || "Default Audio Output",
-      platform: info.platform || "windows",
-    };
-    if (prevFf !== info.formFactor && this.config.spatialMode === "auto" && this.config.outputMode === "auto") {
+    const switched = this.syncDetectedDevice(info);
+    if (!switched && prevFf !== info.formFactor && this.config.spatialMode === "auto" && this.config.outputMode === "auto") {
       this.requestAutoProfileSolve(true);
     }
     this.onAutoProfileUpdate?.(this.activeAutoProfile);
@@ -1740,6 +1922,14 @@ export class TerminusAudioDSP {
 
   setRawStream(enabled) {
     this.config.rawStream = Boolean(enabled);
+    this.save();
+    if (this.isNativeEngine()) {
+      this.syncToNativeEngine(true);
+    }
+  }
+
+  setSmartApoYield(enabled) {
+    this.config.smartApoYield = Boolean(enabled);
     this.save();
     if (this.isNativeEngine()) {
       this.syncToNativeEngine(true);

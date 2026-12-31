@@ -1,6 +1,6 @@
 [package]
 name = "terminus-m"
-version = "1.1.0-beta.6"
+version = "1.1.0-beta.7"
 edition = "2021"
 build = "build.rs"
 license = "Apache-2.0"
@@ -50,6 +50,7 @@ windows = { version = "0.60", features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
+    "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_Shell_PropertiesSystem",
